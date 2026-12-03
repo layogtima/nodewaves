@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0b1015" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="A gesture-first modular synth sketchpad. Tap anywhere to begin." />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="nodewaves" />
+    <meta property="og:description" content="A gesture-first modular synth sketchpad. Tap anywhere to begin." />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1015'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23cfe0e6' stroke-width='1.8'/%3E%3Cpath d='M9 16c2.3-7 4.7-7 7 0s4.7 7 7 0' fill='none' stroke='%235ef0c0' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <title>nodewaves</title>
+  </head>
+  <body>
+    <canvas id="canvas" aria-label="Synth patch canvas. Tap anywhere to add a sound node."></canvas>
+
+    <button id="save" class="chrome tl" type="button" aria-label="Save patch" title="Save patch as a file. Drop a patch file anywhere to load it.">
+      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M4 16h12" /></svg>
+    </button>
+
+    <button id="trash" class="chrome br" type="button" aria-label="Delete" title="Drag a node here to delete it">
+      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+    </button>
+
+    <noscript>nodewaves is an interactive synthesizer and needs JavaScript to run.</noscript>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

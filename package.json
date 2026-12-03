@@ -1,0 +1,25 @@
+{
+  "name": "nodewaves",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A gesture-first modular synth sketchpad for the browser.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "packageManager": "pnpm@10.13.1",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "smoke": "node scripts/smoke.mjs",
+    "verify": "pnpm build && pnpm test && pnpm smoke"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "out",
+      "type": "output",
+      "x": 420,
+      "y": 40,
+      "params": {
+        "gain": 0.5
+      }
+    },
+    {
+      "id": "beat2",
+      "type": "pulse",
+      "x": -420,
+      "y": -140,
+      "params": {
+        "rate": 2,
+        "decay": 0.3
+      }
+    },
+    {
+      "id": "bell-mod",
+      "type": "sine",
+      "x": -270,
+      "y": -190,
+      "params": {
+        "freq": 329.6275569128699,
+        "gain": 0.8
+      }
+    },
+    {
+      "id": "bell",
+      "type": "sine",
+      "x": -120,
+      "y": -140,
+      "params": {
+        "freq": 220,
+        "gain": 0.5
+      }
+    },
+    {
+      "id": "beat3",
+      "type": "pulse",
+      "x": -420,
+      "y": 40,
+      "params": {
+        "rate": 3,
+        "decay": 0.16
+      }
+    },
+    {
+      "id": "pluck",
+      "type": "triangle",
+      "x": -120,
+      "y": 40,
+      "params": {
+        "freq": 440,
+        "gain": 0.3
+      }
+    },
+    {
+      "id": "beat-slow",
+      "type": "pulse",
+      "x": -420,
+      "y": 230,
+      "params": {
+        "rate": 0.5,
+        "decay": 1.1
+      }
+    },
+    {
+      "id": "bass",
+      "type": "saw",
+      "x": -270,
+      "y": 170,
+      "params": {
+        "freq": 110,
+        "gain": 0.4
+      }
+    },
+    {
+      "id": "bass-filter",
+      "type": "lowpass",
+      "x": -120,
+      "y": 230,
+      "params": {
+        "freq": 240,
+        "Q": 5
+      }
+    },
+    {
+      "id": "echo",
+      "type": "echo",
+      "x": 80,
+      "y": -50,
+      "params": {
+        "time": 0.375,
+        "feedback": 0.45
+      }
+    },
+    {
+      "id": "room",
+      "type": "space",
+      "x": 250,
+      "y": 40,
+      "params": {
+        "size": 3.2,
+        "mix": 0.45
+      }
+    },
+    {
+      "id": "bell-tune",
+      "type": "steps",
+      "x": -270,
+      "y": -290,
+      "params": {
+        "rate": 2,
+        "length": 8
+      },
+      "steps": [
+        0,
+        2,
+        3,
+        5,
+        3,
+        2,
+        4,
+        2,
+        0,
+        2,
+        3,
+        5,
+        7,
+        5,
+        4,
+        3
+      ]
+    },
+    {
+      "id": "pluck-tune",
+      "type": "steps",
+      "x": -270,
+      "y": -40,
+      "params": {
+        "rate": 3,
+        "length": 6
+      },
+      "steps": [
+        0,
+        3,
+        5,
+        3,
+        2,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "wires": [
+    {
+      "id": "w1",
+      "from": "beat2",
+      "to": "bell",
+      "port": "gain"
+    },
+    {
+      "id": "w2",
+      "from": "beat2",
+      "to": "bell-mod",
+      "port": "gain"
+    },
+    {
+      "id": "w3",
+      "from": "bell-mod",
+      "to": "bell",
+      "port": "freq"
+    },
+    {
+      "id": "w4",
+      "from": "beat3",
+      "to": "pluck",
+      "port": "gain"
+    },
+    {
+      "id": "w5",
+      "from": "beat-slow",
+      "to": "bass",
+      "port": "gain"
+    },
+    {
+      "id": "w6",
+      "from": "bass",
+      "to": "bass-filter",
+      "port": "input"
+    },
+    {
+      "id": "w7",
+      "from": "beat-slow",
+      "to": "bass-filter",
+      "port": "freq"
+    },
+    {
+      "id": "w8",
+      "from": "bell",
+      "to": "echo",
+      "port": "input"
+    },
+    {
+      "id": "w9",
+      "from": "pluck",
+      "to": "echo",
+      "port": "input"
+    },
+    {
+      "id": "w10",
+      "from": "echo",
+      "to": "room",
+      "port": "input"
+    },
+    {
+      "id": "w11",
+      "from": "bass-filter",
+      "to": "room",
+      "port": "input"
+    },
+    {
+      "id": "w12",
+      "from": "room",
+      "to": "out",
+      "port": "input"
+    },
+    {
+      "id": "w13",
+      "from": "bell-tune",
+      "to": "bell",
+      "port": "freq"
+    },
+    {
+      "id": "w14",
+      "from": "bell-tune",
+      "to": "bell-mod",
+      "port": "freq"
+    },
+    {
+      "id": "w15",
+      "from": "pluck-tune",
+      "to": "pluck",
+      "port": "freq"
+    }
+  ],
+  "groups": [],
+  "strokes": []
+}

@@ -1,0 +1,21 @@
+# dependencies and build output
+node_modules
+dist
+
+# test artefacts
+smoke-shots
+coverage
+
+# local tooling
+.vite
+.wrangler
+.vercel
+.netlify
+*.log
+*.tsbuildinfo
+
+# secrets and machine files
+.env
+.env.*
+!.env.example
+.DS_Store
