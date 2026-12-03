@@ -30,19 +30,34 @@ import type { Pt } from './gestures';
 import type { Store } from './store';
 import type { UI } from './ui';
 
+/**
+ * The palette is four colours: night #1E104E, plum #452E5A, coral #FF653F
+ * and gold #FFC85C. Everything else here is a tint or blend of them.
+ */
 export const COLORS = {
-  bg: '#0b1015',
-  line: '#cfe0e6',
-  dim: 'rgba(207,224,230,0.42)',
-  faint: 'rgba(207,224,230,0.14)',
-  audio: '#5ef0c0',
-  mod: '#b08cff',
-  cut: '#ff4d5e',
-  panel: 'rgba(13,19,26,0.95)',
+  /** Night: the canvas. */
+  bg: '#1E104E',
+  /** Cream, a pale tint of the gold: outlines and text. */
+  line: '#FFE4AE',
+  dim: 'rgba(255,228,174,0.55)',
+  /** Plum: grid, hairlines and quiet structure. */
+  faint: '#452E5A',
+  /** Coral: sound. */
+  audio: '#FF653F',
+  /** Gold: control. */
+  mod: '#FFC85C',
+  /** Destructive feedback reuses coral, drawn thick so it reads as a snap. */
+  cut: '#FF653F',
+  /** Night blended a quarter of the way to plum. */
+  panel: 'rgba(40,24,81,0.97)',
+  /** Lifted surfaces: hovered nodes and petals. */
+  raised: '#2E1C53',
 };
 
-const FONT = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
+const FONT = '"Zen Dots", ui-monospace, "SF Mono", Menlo, monospace';
 const TAU = Math.PI * 2;
+/** Zen Dots runs wide, so the port bubbles use a smaller size to fit their names. */
+const PORT_LABEL = 8;
 const GRID = 32;
 /** The grid tile is drawn oversized so its dots stay round when zoomed in. */
 const GRID_TILE_SCALE = 4;
@@ -59,7 +74,7 @@ const TAPER = 26;
 
 const roleColor = (role: 'audio' | 'mod'): string => (role === 'audio' ? COLORS.audio : COLORS.mod);
 
-/** Glyphs are tinted by what a node is for: green makes sound, violet moves a setting, white shapes sound. */
+/** Glyphs are tinted by what a node is for: coral makes sound, gold moves a setting, cream shapes sound. */
 function familyColor(type: NodeType): string {
   const family = SPECS[type].family;
   return family === 'source' ? COLORS.audio : family === 'control' ? COLORS.mod : COLORS.line;
@@ -96,7 +111,7 @@ export class Renderer {
     tile.width = size;
     tile.height = size;
     const g = tile.getContext('2d')!;
-    g.fillStyle = 'rgba(207,224,230,0.17)';
+    g.fillStyle = '#452E5A';
     g.beginPath();
     g.arc(size / 2, size / 2, 0.75 * GRID_TILE_SCALE, 0, TAU);
     g.fill();
@@ -279,7 +294,7 @@ export class Renderer {
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.3;
       ctx.stroke();
-      this.text(port.key, port.x, port.y + 0.5, { size: 9.5, color: hot ? COLORS.bg : color, weight: hot ? 700 : 400 });
+      this.text(port.key, port.x, port.y + 0.5, { size: PORT_LABEL, color: hot ? COLORS.bg : color });
     }
   }
 
@@ -336,7 +351,7 @@ export class Renderer {
 
     ctx.beginPath();
     ctx.arc(e.x, e.y, NODE_R, 0, TAU);
-    ctx.fillStyle = hover?.kind === 'core' && hover.id === e.id ? '#111a22' : COLORS.bg;
+    ctx.fillStyle = hover?.kind === 'core' && hover.id === e.id ? COLORS.raised : COLORS.bg;
     ctx.globalAlpha = doomed ? 0.6 : 1;
     ctx.fill();
     if (e.kind === 'node' && e.id !== OUTPUT_ID && !doomed) {
@@ -497,7 +512,7 @@ export class Renderer {
     ctx.globalAlpha = alpha;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, TAU);
-    ctx.fillStyle = hot ? '#14202a' : COLORS.bg;
+    ctx.fillStyle = hot ? COLORS.raised : COLORS.bg;
     ctx.fill();
     ctx.strokeStyle = hot ? color : COLORS.dim;
     ctx.lineWidth = hot ? 1.8 : 1.2;
@@ -543,7 +558,7 @@ export class Renderer {
         return;
       }
       if (hot || (row.kind === 'member' && row.open)) {
-        ctx.fillStyle = hot ? 'rgba(207,224,230,0.08)' : 'rgba(207,224,230,0.04)';
+        ctx.fillStyle = hot ? 'rgba(69,46,90,0.85)' : 'rgba(69,46,90,0.45)';
         ctx.fillRect(L.x + 1, row.y, L.w - 2, row.h);
       }
       const mid = row.y + row.h / 2 - 1;
@@ -597,9 +612,9 @@ export class Renderer {
       const y = g.y + g.h * (1 - row.steps[i] / MAX_DEGREE);
       const on = i === playing;
       // A stem down to the floor and a bar at the note.
-      ctx.fillStyle = on ? COLORS.mod : 'rgba(176,140,255,0.22)';
+      ctx.fillStyle = on ? COLORS.mod : 'rgba(255,200,92,0.2)';
       ctx.fillRect(x + 1, y, Math.max(1, g.cell - 2), g.y + g.h - y + 2);
-      ctx.fillStyle = on ? '#ffffff' : COLORS.mod;
+      ctx.fillStyle = on ? COLORS.line : COLORS.mod;
       ctx.fillRect(x + 1, y - 1.5, Math.max(1, g.cell - 2), 3);
     }
   }
@@ -644,10 +659,10 @@ export class Renderer {
     str: string,
     x: number,
     y: number,
-    o: { size: number; color: string; align?: CanvasTextAlign; alpha?: number; weight?: number; spacing?: number },
+    o: { size: number; color: string; align?: CanvasTextAlign; alpha?: number; spacing?: number },
   ): void {
     const { ctx } = this;
-    ctx.font = `${o.weight ?? 400} ${o.size}px ${FONT}`;
+    ctx.font = `${o.size}px ${FONT}`;
     ctx.textAlign = o.align ?? 'center';
     ctx.textBaseline = 'middle';
     if ('letterSpacing' in ctx) ctx.letterSpacing = `${o.spacing ?? 0}px`;

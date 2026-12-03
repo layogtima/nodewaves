@@ -423,6 +423,17 @@ try {
   check('the page has a title and a description of sensible length', meta.title.includes('nodewaves') && meta.description.length > 70 && meta.description.length <= 160, `${meta.description.length} chars`);
   check('canonical and preview tags point at the live address', meta.canonical === SITE && meta.ogUrl === SITE && meta.ogImage === `${SITE}og.png` && meta.card === 'summary_large_image');
   check('structured data parses', meta.ld === 'WebApplication');
+  const look = await plain.evaluate(async () => {
+    await document.fonts.load('12px "Zen Dots"');
+    return {
+      font: document.fonts.check('12px "Zen Dots"'),
+      theme: document.querySelector('meta[name=theme-color]').content.toLowerCase(),
+      bg: getComputedStyle(document.body).backgroundColor,
+      fontLicense: (await fetch('./licenses/ZenDots-OFL.txt')).ok,
+    };
+  });
+  check('Zen Dots loads from the site itself, with its licence alongside', look.font && look.fontLicense);
+  check('the page wears the night palette', look.theme === '#1e104e' && look.bg === 'rgb(30, 16, 78)', `${look.theme} ${look.bg}`);
   check('the preview image, icons, manifest icons, robots and sitemap are all served', meta.files.every(Boolean) && meta.icons.length === 4 && meta.icons.every(Boolean));
   check('built assets use relative paths', visitor.assets.length > 0 && visitor.assets.every((a) => a.startsWith('./')), visitor.assets.join(', '));
   await plain.close();

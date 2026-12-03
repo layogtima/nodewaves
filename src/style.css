@@ -1,10 +1,23 @@
+@font-face {
+  font-family: 'Zen Dots';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./fonts/ZenDots-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
-  --bg: #0b1015;
-  --line: #cfe0e6;
-  --dim: rgba(207, 224, 230, 0.42);
-  --audio: #5ef0c0;
-  --cut: #ff4d5e;
+  --bg: #1e104e;
+  --plum: #452e5a;
+  --line: #ffe4ae;
+  --dim: rgba(255, 228, 174, 0.55);
+  --audio: #ff653f;
+  --mod: #ffc85c;
+  --cut: #ff653f;
   color-scheme: dark;
+  font-family: 'Zen Dots', ui-monospace, 'SF Mono', Menlo, monospace;
 }
 
 html,
@@ -37,9 +50,9 @@ body {
   padding: 0;
   display: grid;
   place-items: center;
-  border: 1px solid var(--dim);
+  border: 1px solid var(--plum);
   border-radius: 50%;
-  background: rgba(11, 16, 21, 0.72);
+  background: rgba(30, 16, 78, 0.78);
   color: var(--line);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -63,7 +76,7 @@ body {
 }
 
 .chrome:focus-visible {
-  outline: 2px solid var(--audio);
+  outline: 2px solid var(--mod);
   outline-offset: 3px;
 }
 

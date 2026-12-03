@@ -17,6 +17,10 @@ import { Renderer } from './render';
 import { Store } from './store';
 import { closePicker, createUI, reconcileUI, toast } from './ui';
 
+// Canvas text does not reliably start a web font download, so ask for it up front.
+// Until it arrives the canvas draws in the fallback face, then switches on the next frame.
+void document.fonts.load('12px "Zen Dots"');
+
 const canvas = document.getElementById('canvas') as HTMLCanvasElement;
 const saveBtn = document.getElementById('save') as HTMLButtonElement;
 const trashBtn = document.getElementById('trash') as HTMLButtonElement;

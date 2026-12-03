@@ -35,7 +35,7 @@ Patches autosave in the browser. The button at top left downloads the patch as a
 
 ### Nodes
 
-Glyphs are tinted by purpose: green makes sound, violet moves a setting, white shapes sound.
+Glyphs are tinted by purpose: coral makes sound, gold moves a setting, cream shapes sound.
 
 | Node | What it does |
 |---|---|
@@ -48,7 +48,7 @@ Glyphs are tinted by purpose: green makes sound, violet moves a setting, white s
 | `echo` | Repeats what passes through it. |
 | `space` | Reverb. |
 
-Wires are live oscilloscopes of their source: green carries sound, violet moves a setting.
+Wires are live oscilloscopes of their source: coral carries sound, gold moves a setting.
 
 Modulation is relative, so gains stay small:
 
@@ -109,6 +109,7 @@ nodewaves exists because of other people's work.
 - **[Sketching Sound](https://spencersalazar.com/sketchingsound/)**, Salazar's dissertation on Auraglyph, shaped what nodewaves does differently. Its candid evaluation of what users struggled with is the reason for in-scale pitches, a shared beat clock, and undo.
 - The long line of patching environments and modular instruments that made "connect boxes with wires to make sound" a way of thinking, among them Pure Data, Max, the reacTable and hardware modular synthesizers.
 - The **Web Audio API** and the browser engineers behind it, which make all of the sound here possible with no audio code shipped beyond a few small worklets.
+- **[Zen Dots](https://fonts.google.com/specimen/Zen+Dots)** by The Dots Project Authors, the typeface used throughout.
 - The tools this is built and tested with: [Vite](https://vite.dev), [TypeScript](https://www.typescriptlang.org), [Vitest](https://vitest.dev), [Playwright](https://playwright.dev) and Cloudflare's [`cf`](https://developers.cloudflare.com/cf/).
 
 nodewaves is an independent project. It shares no code with Auraglyph and is not affiliated with or endorsed by its author.
@@ -122,3 +123,5 @@ This program is free software: you can redistribute it and/or modify it under th
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
 The full text is in [LICENSE](LICENSE).
+
+The Zen Dots font in `src/fonts/` is Copyright 2021 The Dots Project Authors and is licensed separately, under the SIL Open Font License 1.1. Its licence is in [public/licenses/ZenDots-OFL.txt](public/licenses/ZenDots-OFL.txt) and is published with the site.
