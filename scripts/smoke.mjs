@@ -402,6 +402,28 @@ try {
     assets: [...document.querySelectorAll('script[src], link[rel=stylesheet]')].map((el) => el.getAttribute('src') ?? el.getAttribute('href')),
   }));
   check('the production page runs without the debug handle', !visitor.handle && visitor.canvas && plainErrors.length === 0, plainErrors.join(' | '));
+  // Link previews need absolute URLs on the real domain, and the files they point at must exist.
+  const meta = await plain.evaluate(async () => {
+    const get = (sel, attr = 'content') => document.querySelector(sel)?.getAttribute(attr) ?? null;
+    const ok = async (path) => (await fetch(path)).ok;
+    const manifest = await (await fetch(get('link[rel=manifest]', 'href'))).json();
+    return {
+      title: document.title,
+      description: get('meta[name=description]'),
+      canonical: get('link[rel=canonical]', 'href'),
+      ogImage: get('meta[property="og:image"]'),
+      ogUrl: get('meta[property="og:url"]'),
+      card: get('meta[name="twitter:card"]'),
+      ld: JSON.parse(document.querySelector('script[type="application/ld+json"]').textContent)['@type'],
+      files: await Promise.all(['./og.png', './favicon.svg', './apple-touch-icon.png', './robots.txt', './sitemap.xml'].map(ok)),
+      icons: await Promise.all(manifest.icons.map((i) => ok(`./${i.src}`))),
+    };
+  });
+  const SITE = 'https://nodewaves.layogtima.com/';
+  check('the page has a title and a description of sensible length', meta.title.includes('nodewaves') && meta.description.length > 70 && meta.description.length <= 160, `${meta.description.length} chars`);
+  check('canonical and preview tags point at the live address', meta.canonical === SITE && meta.ogUrl === SITE && meta.ogImage === `${SITE}og.png` && meta.card === 'summary_large_image');
+  check('structured data parses', meta.ld === 'WebApplication');
+  check('the preview image, icons, manifest icons, robots and sitemap are all served', meta.files.every(Boolean) && meta.icons.length === 4 && meta.icons.every(Boolean));
   check('built assets use relative paths', visitor.assets.length > 0 && visitor.assets.every((a) => a.startsWith('./')), visitor.assets.join(', '));
   await plain.close();
 

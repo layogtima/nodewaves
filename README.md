@@ -1,12 +1,14 @@
 # nodewaves
 
+**[nodewaves.layogtima.com](https://nodewaves.layogtima.com)**
+
 A gesture-first modular synth sketchpad for the browser. Tap to add a sound, drag to connect it, and listen. The screen never shows more than the sound you are building.
 
 It runs entirely in the browser on the Web Audio API. There is no server and no runtime dependency.
 
 ## Run it
 
-Needs Node 20.19 or newer and pnpm.
+Needs Node 22.18 or newer and pnpm.
 
 ```sh
 pnpm install
@@ -73,10 +75,50 @@ For debugging, open the page with `?debug` to get a `window.__nodewaves` handle 
 
 ## Deploy
 
-`pnpm build` writes a static site to `dist/`. Upload that folder to any static host. Asset paths are relative, so it works at a domain root or in a subfolder.
+`pnpm build` writes a static site to `dist/`. Asset paths are relative, so it works at a domain root or in a subfolder, on any static host.
+
+The page must be served over HTTPS (or from localhost), because the `pulse` and `steps` nodes use audio worklets, which browsers only allow in secure contexts.
+
+### Cloudflare
+
+The project is set up for Cloudflare with the [`cf` CLI](https://developers.cloudflare.com/cf/), installed as a dev dependency. `cloudflare.config.ts` names the Worker `nodewaves`; the site is uploaded as static assets with no server code.
+
+```sh
+pnpm exec cf auth login   # once, opens the browser
+pnpm cf:check             # build, then preview the upload without sending anything
+pnpm cf:deploy            # build, run every test, then deploy dist/
+```
+
+It deploys to `nodewaves.layogtima.com`, set as `domains` in `cloudflare.config.ts`; that zone has to be on the Cloudflare account you sign in with. The same address is written into the link-preview tags in `index.html`, `public/robots.txt` and `public/sitemap.xml`, so change all four together if it ever moves.
+
+In CI, set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` instead of signing in.
+
+The icons and the link-preview image in `public/` are generated: `pnpm build && pnpm images` re-renders them from the running app, then build again to include them.
+
+### Anywhere else
 
 - Build command: `pnpm build`
 - Output directory: `dist`
 - Node version: 22 (see `.node-version`)
 
-The page must be served over HTTPS (or from localhost), because the `pulse` and `steps` nodes use audio worklets, which browsers only allow in secure contexts.
+## Thanks
+
+nodewaves exists because of other people's work.
+
+- **[Auraglyph](https://spencersalazar.com/auraglyph)** by Spencer Salazar is the direct inspiration: a sketch-based modular synthesizer for the iPad where you draw nodes, pull wires between them, and watch the signal move along each wire. Seeing it is what started this project.
+- **[Sketching Sound](https://spencersalazar.com/sketchingsound/)**, Salazar's dissertation on Auraglyph, shaped what nodewaves does differently. Its candid evaluation of what users struggled with is the reason for in-scale pitches, a shared beat clock, and undo.
+- The long line of patching environments and modular instruments that made "connect boxes with wires to make sound" a way of thinking, among them Pure Data, Max, the reacTable and hardware modular synthesizers.
+- The **Web Audio API** and the browser engineers behind it, which make all of the sound here possible with no audio code shipped beyond a few small worklets.
+- The tools this is built and tested with: [Vite](https://vite.dev), [TypeScript](https://www.typescriptlang.org), [Vitest](https://vitest.dev), [Playwright](https://playwright.dev) and Cloudflare's [`cf`](https://developers.cloudflare.com/cf/).
+
+nodewaves is an independent project. It shares no code with Auraglyph and is not affiliated with or endorsed by its author.
+
+## License
+
+Copyright (C) 2026 Amit
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+The full text is in [LICENSE](LICENSE).

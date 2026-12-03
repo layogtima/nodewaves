@@ -8,7 +8,9 @@ coverage
 
 # local tooling
 .vite
+.cloudflare
 .wrangler
+.dev.vars*
 .vercel
 .netlify
 *.log

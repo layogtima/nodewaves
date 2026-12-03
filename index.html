@@ -3,17 +3,85 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>nodewaves · a synth you sketch</title>
+    <meta
+      name="description"
+      content="A modular synth you sketch in the browser. Tap to add a sound, drag to wire it, and play with rhythm, melody, echo and reverb that always stay in tune."
+    />
+    <link rel="canonical" href="https://nodewaves.layogtima.com/" />
+    <meta name="robots" content="index, follow" />
+    <meta name="keywords" content="modular synth, web audio, synthesizer, browser instrument, generative music, sound design" />
+
+    <!-- Browser and home-screen appearance -->
     <meta name="theme-color" content="#0b1015" />
     <meta name="color-scheme" content="dark" />
-    <meta name="description" content="A gesture-first modular synth sketchpad. Tap anywhere to begin." />
+    <meta name="application-name" content="nodewaves" />
+    <meta name="apple-mobile-web-app-title" content="nodewaves" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- Link previews: Open Graph (most apps) and Twitter/X. Image URLs must be absolute. -->
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="nodewaves" />
-    <meta property="og:description" content="A gesture-first modular synth sketchpad. Tap anywhere to begin." />
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1015'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23cfe0e6' stroke-width='1.8'/%3E%3Cpath d='M9 16c2.3-7 4.7-7 7 0s4.7 7 7 0' fill='none' stroke='%235ef0c0' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"
+    <meta property="og:site_name" content="nodewaves" />
+    <meta property="og:title" content="nodewaves · a synth you sketch" />
+    <meta
+      property="og:description"
+      content="Tap to add a sound, drag to wire it, and listen. A modular synth in your browser with rhythm, melody, echo and reverb that always stay in tune."
     />
-    <title>nodewaves</title>
+    <meta property="og:url" content="https://nodewaves.layogtima.com/" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:image" content="https://nodewaves.layogtima.com/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="The nodewaves canvas: circular sound nodes joined by glowing green and violet wires that show live waveforms."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="nodewaves · a synth you sketch" />
+    <meta
+      name="twitter:description"
+      content="Tap to add a sound, drag to wire it, and listen. A modular synth in your browser that always stays in tune."
+    />
+    <meta name="twitter:image" content="https://nodewaves.layogtima.com/og.png" />
+    <meta
+      name="twitter:image:alt"
+      content="The nodewaves canvas: circular sound nodes joined by glowing green and violet wires that show live waveforms."
+    />
+
+    <!-- Structured data for search engines -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "nodewaves",
+        "alternateName": "nodewaves: a synth you sketch",
+        "url": "https://nodewaves.layogtima.com/",
+        "description": "A modular synth you sketch in the browser. Tap to add a sound, drag to wire it, and play with rhythm, melody, echo and reverb that always stay in tune.",
+        "image": "https://nodewaves.layogtima.com/og.png",
+        "applicationCategory": "MultimediaApplication",
+        "applicationSubCategory": "Music synthesizer",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript and the Web Audio API.",
+        "inLanguage": "en",
+        "isAccessibleForFree": true,
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "featureList": [
+          "Oscillators, noise, filters, drive, echo and reverb",
+          "Rhythm and melody on a shared clock",
+          "Pitches that settle on a musical scale",
+          "Wires that show live waveforms",
+          "Save and load patches as files"
+        ]
+      }
+    </script>
   </head>
   <body>
     <canvas id="canvas" aria-label="Synth patch canvas. Tap anywhere to add a sound node."></canvas>
