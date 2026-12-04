@@ -21,17 +21,57 @@ pnpm dev        # http://localhost:5173
 |---|---|
 | Tap empty canvas | The picker unfurls; tap a node type to place it |
 | Drag from a node's edge to another node | A wire; drop it on one of the ports that fan out |
-| Tap a node | Its controls; drag a row to sweep it (Shift for fine, unsnapped) |
+| Tap a node | Its controls; drag a row to sweep it (Shift for fine control) |
 | Drag from a node's centre | Move it |
 | Slash across a wire | Cut it |
-| Drag a node onto the X | Delete it |
-| Draw a loop around two or more nodes | Collapse them into a group; tap the group to reach its members |
+| Drag a node onto the X (bottom right) | Delete it |
+| Draw a loop around two or more nodes or folds | Fold them into one; folds can hold folds. Tap a fold to reach what is inside; expand unfolds one level |
+| Drag a wire onto a fold | Every input inside fans out around it, grouped by node; drop on the one you want |
+| Drag from a fold's rim | Its nodes appear around it; the one you pull out through is where the wire comes from |
 | Two-finger scroll, or Space + drag | Pan |
 | Pinch, or Ctrl/Cmd + wheel | Zoom |
 
-Keys: `Cmd/Ctrl+Z` undo, `Shift+Cmd/Ctrl+Z` redo, `F` frame the whole patch, `+` / `-` zoom, `Esc` dismiss, `Backspace` delete the selected node.
+### Keyboard
 
-Patches autosave in the browser. The button at top left downloads the patch as a file; drop a patch file on the window to load it. Try `examples/pluck-garden.nodewaves.json`.
+| Keys | What they do |
+|---|---|
+| `W` `A` `S` `D` (or arrows, with nothing selected) | Glide around the board; Shift goes faster |
+| `Q` / `E` | Zoom out / in (`+` and `-` too) |
+| `F` | Show the whole patch |
+| `N` or `Enter` | Open the picker under the mouse; arrows choose, `Enter` places, `1`–`9` pick directly |
+| `Tab` / `Shift+Tab` | Select the next / previous node |
+| `Up` / `Down` | With a node selected, pick one of its controls |
+| `Left` / `Right` | Change it: the next note or beat when quantized; Shift for finer steps |
+| `Enter` | Flip a switch, shuffle a melody, or open a group member |
+| `Alt` + arrows | Nudge the selected node (Shift: further) |
+| `Cmd/Ctrl` + `C` / `V` / `D` | Copy, paste (under the mouse), duplicate |
+| `Backspace` or `X` | Delete the selected node |
+| `Cmd/Ctrl+Z`, `Shift+Cmd/Ctrl+Z` | Undo, redo |
+| `M` | Mute everything, and back |
+| `Cmd/Ctrl+O`, `Cmd/Ctrl+,`, `?` | Patches, settings, the list of keys |
+| `Cmd/Ctrl+S` | Save now (patches also save themselves) |
+| `Esc` | Close whatever is open |
+
+### The tour
+
+A first visit starts with a single sine and a card in the bottom-left corner. Above each lesson a small scene loops, showing the gesture it asks for; the scenes are drawn live, so they follow the theme. Each lesson asks for one thing, such as wiring the sine to the speaker or sweeping its pitch, and doing it unlocks the next part of the instrument: more oscillators, then rhythm, filters, melody, effects, folding and finally the patch library. There are 12 lessons. Cutting wires, deleting nodes and undo by keyboard work from the start, so a mistake can always be fixed.
+
+Settings has a button to unlock everything at once, and one to take the tour again on a fresh patch. Anyone who already had a patch saved from before the tour existed starts with everything unlocked.
+
+### The corners
+
+Each corner holds one family of tools. Most appear only when there is something for them to do.
+
+| Corner | What lives there |
+|---|---|
+| Top left | Your patches, in a modal: each one drawn as a round node holding a map of itself. Rename the open one, start a new one, open a file, download, and examples |
+| Top right | Settings, in a modal: volume, theme, what to show (waveforms, grid, hints), the speaker guard, the tour, keys, and credits |
+| Bottom left | The tour's lesson card, then undo and redo once there is something to undo |
+| Bottom right | Frame-the-patch when some of it is off screen; the X while a node is held or selected |
+
+### Patches
+
+Patches save themselves in the browser as you play, each under its own name. Switching between them dissolves one into the next, with the sound dipping briefly so the change never clicks. A new patch (the dashed **+** circle) keeps the old one in the list, so nothing is lost; an empty patch you leave is not kept. Deleting a patch from the list asks twice. **Download** saves the open patch as a `.nodewaves.json` file, and **open file** (or dropping a file on the window) adds one to the library. The examples, starting with `examples/pluck-garden.nodewaves.json`, open as new copies.
 
 ### Nodes
 
@@ -40,6 +80,7 @@ Glyphs are tinted by purpose: coral makes sound, gold moves a setting, cream sha
 | Node | What it does |
 |---|---|
 | `sine` `tri` `saw` `sqr` | Oscillators. `freq` settles on notes of A minor pentatonic, so any two sound good together. |
+|  | Every oscillator, `pulse` and `steps` has a **quantize** switch under its controls. Switch it off and pitch or rate sweeps freely, shown to four digits; switch it back on and the value settles on the nearest note or beat. Holding Shift while sweeping skips the snapping for that one sweep. |
 | `noise` | White noise. |
 | `pulse` | A repeating beat. Wire it into a `gain` port to turn a drone into plucks. |
 | `steps` | A melody, one note per beat. Wire it into an oscillator's `freq`; draw across its bars to write a tune, or shuffle. |
@@ -58,6 +99,22 @@ Modulation is relative, so gains stay small:
 
 All `pulse` and `steps` nodes share one clock, so rates such as 2 and 3 lock together.
 
+### Themes
+
+Eighteen colour themes, each a four-colour palette mapped onto the roles the canvas draws with: background, structure, sound wires, control wires, and text. Night is the default; spiced chai and burnt sienna are light. Pick one from the swatches in settings. `src/themes.ts` holds them, and a unit test checks every theme keeps text at 4.5:1 contrast or better and wires at 3:1.
+
+### Speaker guard
+
+The last stage before the speakers is a guard, on by default. Hover its row in settings to see what it does; switching it off asks first, and the speaker node then reads "guard off". Catching invalid signals stays on either way.
+
+- **Loudness cap.** Over about a third of a second, the output never gets louder than -12 dBFS RMS, roughly the loudness of a streamed song at the same volume setting. A louder patch is turned down smoothly, with a few milliseconds of look-ahead so a sudden blast is caught before it is heard. Peaks stay under -0.5 dBFS. When the guard is turning the patch down by 3 dB or more, the speaker node shows a coral arc and by how much.
+- **Rumble filter.** Everything below about 20 Hz is removed. Speakers cannot play it, but it still pushes their cones around; a `pulse` or `steps` wired straight to the speaker is exactly that.
+- **Invalid signals.** If anything produces a NaN or infinite sample, as an unstable filter can, the guard silences it at once and the patch is rebuilt, and the sound fades back in.
+- **Cut-off.** If a patch keeps the guard turning it down by 9 dB or more for 15 seconds, the sound stops and a notice offers to resume, or to resume at a lower volume.
+- **System pauses.** If the computer suspends audio after it has been playing (a headphone change, sleep), a notice says so; tapping anywhere brings it back.
+
+The guard works on what the page sends out. It cannot see the computer's own volume, so a loud system volume is still loud.
+
 ## Develop
 
 ```sh
@@ -71,7 +128,14 @@ pnpm verify     # all three
 
 The patch document in `src/model.ts` is the single source of truth. `src/audio.ts` mirrors it as a Web Audio graph, and `src/render.ts` draws it on one canvas. `src/layout.ts` holds the geometry both drawing and hit-testing share, and `src/gestures.ts` decides what a freehand stroke means.
 
-For debugging, open the page with `?debug` to get a `window.__nodewaves` handle on the store, audio engine and interface state. It is always present under `pnpm dev`.
+Around the canvas:
+
+- `src/corners.ts` runs the four corners: the patches and settings panels, the lesson card, and when each tool shows.
+- `src/tour.ts` defines the lessons: what each asks for, how completing it is recognised from the store's actions, and what it unlocks.
+- `src/library.ts` keeps the list of patches in `localStorage`.
+- `src/settings.ts` holds the preferences.
+
+For debugging, open the page with `?debug` to get a `window.__nodewaves` handle on the store, audio engine, interface state, library, tour and settings. It is always present under `pnpm dev`. To see the tour again in a browser that has finished it, use **take the tour again** in settings, or clear the `nodewaves.tour.v1` key.
 
 ## Deploy
 
@@ -107,7 +171,8 @@ nodewaves exists because of other people's work.
 
 - **[Auraglyph](https://spencersalazar.com/auraglyph)** by Spencer Salazar is the direct inspiration: a sketch-based modular synthesizer for the iPad where you draw nodes, pull wires between them, and watch the signal move along each wire. Seeing it is what started this project.
 - **[Sketching Sound](https://spencersalazar.com/sketchingsound/)**, Salazar's dissertation on Auraglyph, shaped what nodewaves does differently. Its candid evaluation of what users struggled with is the reason for in-scale pitches, a shared beat clock, and undo.
-- The long line of patching environments and modular instruments that made "connect boxes with wires to make sound" a way of thinking, among them Pure Data, Max, the reacTable and hardware modular synthesizers.
+- **[TouchDesigner](https://derivative.ca)**, whose live, node-based way of building things showed how good it feels when every connection is visibly alive.
+- The long line of patching environments and modular instruments that made "connect boxes with wires to make sound" a way of thinking, among them **[Pure Data](https://puredata.info)**, **[Max](https://cycling74.com/products/max)**, the reacTable and hardware modular synthesizers.
 - The **Web Audio API** and the browser engineers behind it, which make all of the sound here possible with no audio code shipped beyond a few small worklets.
 - **[Zen Dots](https://fonts.google.com/specimen/Zen+Dots)** by The Dots Project Authors, the typeface used throughout.
 - The tools this is built and tested with: [Vite](https://vite.dev), [TypeScript](https://www.typescriptlang.org), [Vitest](https://vitest.dev), [Playwright](https://playwright.dev) and Cloudflare's [`cf`](https://developers.cloudflare.com/cf/).

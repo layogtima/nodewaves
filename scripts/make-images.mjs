@@ -47,6 +47,8 @@ try {
 
   // --- social preview, 1200 x 630 ---
   const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
+  // Skip the first-run tour, so its card stays out of the picture.
+  await page.addInitScript(() => localStorage.setItem('nodewaves.tour.v1', JSON.stringify({ step: 12, finished: true })));
   await page.goto(`${server.resolvedUrls.local[0]}?debug`);
   await page.mouse.click(600, 600); // wakes the audio so the wires move
   await page.keyboard.press('Escape');
@@ -61,7 +63,7 @@ try {
     // Frame the patch on the right, leaving the left for the title.
     window.__nodewaves.ui.cam = { k: 0.74, x: 250, y: 18 };
     window.__nodewaves.ui.toast = null;
-    document.querySelectorAll('.chrome').forEach((el) => el.remove());
+    document.querySelectorAll('.corner, .panel').forEach((el) => el.remove());
     const title = document.createElement('div');
     title.innerHTML = `
       <div style="font:400 64px 'Zen Dots';letter-spacing:-1px;color:#ffc85c">nodewaves</div>

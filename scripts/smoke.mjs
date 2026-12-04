@@ -2,7 +2,7 @@
 // pointer gestures and checks the patch and the audio that results.
 // Run `pnpm build` first, then `pnpm smoke`.
 
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
@@ -33,6 +33,10 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  // The main run plays a returning visitor with everything unlocked; the tour gets its own page below.
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('nodewaves.tour.v1')) localStorage.setItem('nodewaves.tour.v1', JSON.stringify({ step: 12, finished: true }));
+  });
   await page.goto(url);
 
   const state = () =>
@@ -129,6 +133,21 @@ try {
   }, swept.params.freq);
   check('a swept pitch lands on a note of the scale', note.off < 0.01 && [0, 3, 5, 7, 10].includes(note.pc), `${swept.params.freq.toFixed(2)} Hz`);
   await shot('4-inspector');
+
+  // 4b. Quantize off: pitch sweeps freely, to fractions of a hertz; back on, it settles on a note.
+  check('oscillators have a quantize switch, on by default', (await page.evaluate(() => window.__nodewaves.rowKinds())).join() === 'param,param,toggle');
+  const quantize = await page.evaluate(() => window.__nodewaves.rowCenter(2));
+  await page.mouse.click(quantize.x, quantize.y);
+  check('tapping it turns quantize off', (await nodeAt(1)).free === true);
+  await stroke(line(row.x, row.y, row.x + 7, row.y, 7));
+  const freeHz = (await nodeAt(1)).params.freq;
+  const freeSemis = 12 * Math.log2(freeHz / 440);
+  check('unquantized, a sweep lands between notes', Math.abs(freeSemis - Math.round(freeSemis)) > 0.05, `${freeHz.toFixed(2)} Hz`);
+  await shot('4b-free');
+  await page.mouse.click(quantize.x, quantize.y);
+  const backHz = (await nodeAt(1)).params.freq;
+  const backSemis = 12 * Math.log2(backHz / 440);
+  check('switching it back on settles the pitch on the scale', (await nodeAt(1)).free === undefined && Math.abs(backSemis - Math.round(backSemis)) < 0.01, `${backHz.toFixed(2)} Hz`);
   await page.keyboard.press('Escape');
 
   // 5. FM: a second sine into the first one's freq port.
@@ -188,7 +207,7 @@ try {
   const firstMember = await page.evaluate(() => window.__nodewaves.rowCenter(0));
   await page.mouse.click(firstMember.x, firstMember.y);
   kinds = await page.evaluate(() => window.__nodewaves.rowKinds());
-  check('tapping a member folds its controls open', kinds.join() === 'member,param,param,member', kinds.join());
+  check('tapping a member folds its controls open', kinds.join() === 'member,param,param,toggle,member', kinds.join());
   const memberGain = await page.evaluate(() => window.__nodewaves.rowCenter(2));
   const gainBefore = (await nodeAt(1)).params.gain;
   await stroke(line(memberGain.x, memberGain.y, memberGain.x - 40, memberGain.y));
@@ -257,7 +276,7 @@ try {
   heard.delete(0);
   check('the driven oscillator plays several different pitches', heard.size >= 3, [...heard].sort((a, b) => a - b).join(', ') + ' Hz');
   const beforeShuffle = (await nodeAt(4)).steps.join();
-  const shuffle = await page.evaluate(() => window.__nodewaves.rowCenter(3));
+  const shuffle = await page.evaluate(() => window.__nodewaves.rowCenter(4));
   await page.mouse.click(shuffle.x, shuffle.y);
   check('shuffle writes a new melody', (await nodeAt(4)).steps.join() !== beforeShuffle);
   await page.keyboard.press('Meta+z');
@@ -389,7 +408,432 @@ try {
   const driveLevel = await page.evaluate((id) => window.__nodewaves.engine.level(id), driven.id);
   check('sound passes through drive', driven.a === 'ok' && driven.b === 'ok' && driveLevel > 0.1, `level ${driveLevel.toFixed(3)}`);
 
-  // 16. What visitors get: no debug handle, and assets that load from a subfolder.
+  // 16. The corners: undo appears with history, the patch library, settings.
+  const hidden = (sel) => page.locator(sel).evaluate((el) => el.classList.contains('gone') || el.hidden);
+  check('the undo button shows once there is something to undo', !(await hidden('#undo')));
+  const wiresBeforeUndo = (await state()).wires;
+  await page.click('#undo');
+  check('and pressing it undoes', (await state()).wires === wiresBeforeUndo - 1);
+  check('the X stays away until a node is held or selected', await hidden('#trash'));
+
+  await page.click('#patches');
+  check('the patches modal opens from the top-left corner', await page.locator('#patches-modal').isVisible());
+  await page.fill('#patches-modal .title-input', 'smoke garden');
+  await page.press('#patches-modal .title-input', 'Enter');
+  await settle(60); // the corners catch up on the next frame
+  const named = await page.evaluate(() => window.__nodewaves.library.current.name);
+  check('the open patch can be renamed', named === 'smoke garden' && (await page.textContent('#patch-name')) === 'smoke garden', named);
+  check('the list shows the new name straight away', (await page.locator('#patches-modal .orb-item.current .orb-name').textContent()) === 'smoke garden');
+  const firstId = await page.evaluate(() => window.__nodewaves.library.currentId);
+  const busyNodes = (await state()).nodes;
+  await page.click('#patches-modal .orb-new');
+  await settle(260); // the modal eases away
+  s = await state();
+  const lib = () => page.evaluate(() => window.__nodewaves.library.list().map((p) => ({ id: p.id, name: p.name, size: p.size })));
+  let listed = await lib();
+  check('new patch clears the canvas and keeps the old one', s.nodes === 1 && s.wires === 0 && listed.length === 2 && listed.some((p) => p.id === firstId && p.size === busyNodes - 1), JSON.stringify(listed));
+  await settle(60); // the corners catch up on the next frame
+  check('a new patch starts with no undo history', await hidden('#undo'));
+  check('the modal closes behind it', !(await page.locator('#patches-modal').isVisible()));
+  await page.click('#patches');
+  await page.locator('#patches-modal .orb-item', { hasText: 'smoke garden' }).locator('.orb').click();
+  s = await state();
+  listed = await lib();
+  check('an older patch opens from the list', s.nodes === busyNodes, `${s.nodes} nodes`);
+  check('the empty patch left behind is not kept', listed.length === 1, JSON.stringify(listed));
+  await page.click('#patch-name');
+  await page.locator('#patches-modal .orb-item', { hasText: 'pluck garden' }).locator('.orb').click();
+  await settle(150);
+  await shot('10b-transition');
+  await settle(500);
+  s = await state();
+  listed = await lib();
+  check('an example opens as its own copy', s.nodes === 13 && s.wires === 15 && listed.length === 2 && s.level > 0.01, `${s.nodes} nodes, level ${s.level.toFixed(3)}`);
+  await page.click('#patches');
+  await settle(300);
+  await shot('10-patches');
+  const del = page.locator('#patches-modal .orb-item', { hasText: 'smoke garden' }).locator('.orb-del');
+  await del.click();
+  check('deleting asks once more', (await lib()).length === 2 && (await del.textContent()) === 'sure?');
+  await del.click();
+  check('and then deletes', (await lib()).length === 1);
+  await page.keyboard.press('Escape');
+  await settle(260);
+  check('Esc eases the modal shut', !(await page.locator('#patches-modal').isVisible()));
+
+  check('frame-the-patch hides while everything is in view', await hidden('#fit'));
+  await page.mouse.move(CX, CY);
+  await page.mouse.wheel(1500, 0);
+  check('it appears when some of the patch is off screen', !(await hidden('#fit')));
+  await page.click('#fit');
+  check('and brings it all back', await page.evaluate(() => {
+    const { ui, store } = window.__nodewaves;
+    return store.patch.nodes.every((n) => n.group || Math.abs(n.x * ui.cam.k + ui.cam.x) < innerWidth / 2);
+  }));
+
+  await page.click('#settings');
+  check('settings open from the top-right corner', await page.locator('#settings-modal').isVisible());
+  await settle(300);
+  await shot('11-settings');
+  await page.locator('#settings-modal .chip', { hasText: 'waveforms' }).click();
+  await page.locator('#settings-modal .range').fill('0.3');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('nodewaves.settings.v1')));
+  check('settings change and are remembered', saved.scopes === false && Math.abs(saved.volume - 0.3) < 1e-9, JSON.stringify(saved));
+  // The guard: hover says what it is; switching it off asks first.
+  await page.locator('#settings-modal .guard-wrap .s-row').hover();
+  await settle(700); // the explanation waits a moment, so it does not flash as the mouse passes
+  const tipShown = await page.locator('#guard-tip').evaluate((el) => getComputedStyle(el).opacity);
+  check('hovering the guard explains it', tipShown === '1' && (await page.textContent('#guard-tip')).includes('normal song'));
+  await page.locator('#settings-modal .guard-wrap .chip').click();
+  check('switching the guard off warns first', (await page.locator('#settings-modal .warn').isVisible()) && (await page.evaluate(() => window.__nodewaves.engine.guardOn)));
+  await settle(350);
+  await shot('11c-guard-warning');
+  check('the warning lands on keeping it on', await page.evaluate(() => document.activeElement?.textContent === 'keep it on'));
+  await page.locator('#settings-modal .warn .btn', { hasText: 'turn off anyway' }).click();
+  const guardOff = await page.evaluate(() => ({ on: window.__nodewaves.engine.guardOn, saved: JSON.parse(localStorage.getItem('nodewaves.settings.v1')).guard }));
+  check('and then turns it off, remembered', !guardOff.on && guardOff.saved === false, JSON.stringify(guardOff));
+  await page.locator('#settings-modal .guard-wrap .chip').click();
+  check('switching it back on needs no warning', await page.evaluate(() => window.__nodewaves.engine.guardOn));
+  check('the tour row shows no step dashes', (await page.locator('#settings-modal .dots').count()) === 0);
+  await page.locator('#settings-modal summary', { hasText: 'credits' }).click();
+  const credits = await page.textContent('#settings-modal .credits-body');
+  check('credits fold open, naming what inspired it and what it is built with', ['Auraglyph', 'TouchDesigner', 'Pure Data', 'Vite', 'Zen Dots', 'GPL'].every((w) => credits.includes(w)));
+  await page.mouse.click(CX - 300, CY + 250);
+  await settle(260);
+  s = await state();
+  check('a press on the dimmed canvas only closes the modal', !(await page.locator('#settings-modal').isVisible()) && !s.picker);
+
+  // 16a. The keyboard.
+  await page.evaluate(() => {
+    window.__nodewaves.store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 0.5 } }], wires: [], groups: [] });
+    window.__nodewaves.ui.cam = { x: 0, y: 0, k: 1 };
+  });
+  await page.mouse.move(CX + 250, CY - 200);
+  const hold = async (key, ms) => {
+    await page.keyboard.down(key);
+    await page.waitForTimeout(ms);
+    await page.keyboard.up(key);
+    await settle(250);
+  };
+  const cam0 = (await state()).cam;
+  await hold('d', 400);
+  const cam1 = (await state()).cam;
+  check('holding D glides the board', cam1.x < cam0.x - 120 && cam1.y === cam0.y, `${cam0.x} to ${cam1.x.toFixed(0)}`);
+  await hold('w', 300);
+  const cam2 = (await state()).cam;
+  check('W glides it the other way', cam2.y > cam1.y + 80, `${cam1.y} to ${cam2.y.toFixed(0)}`);
+  await hold('e', 300);
+  const cam3 = (await state()).cam;
+  check('E zooms in, Q out', cam3.k > 1.2, `zoom ${cam3.k.toFixed(2)}`);
+  await page.evaluate(() => (window.__nodewaves.ui.cam = { x: 0, y: 0, k: 1 }));
+  await page.keyboard.press('n');
+  const pickerAt = await page.evaluate(() => window.__nodewaves.ui.picker && window.__nodewaves.at(window.__nodewaves.ui.picker.x, window.__nodewaves.ui.picker.y));
+  check('N opens the picker under the mouse', pickerAt && Math.hypot(pickerAt.x - (CX + 250), pickerAt.y - (CY - 200)) < 1);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await settle(350);
+  const keyed = await nodeAt(1);
+  check('arrows choose a petal and Enter places it', keyed?.type === 'triangle' && !(await state()).picker, keyed?.type);
+  await page.keyboard.press('Tab');
+  check('Tab selects a node', (await state()).inspector === keyed.id);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  const upHz = (await nodeAt(1)).params.freq;
+  check('up and down pick a control, right steps it to the next note', Math.abs(12 * Math.log2(upHz / 220) - 3) < 0.01, `${upHz.toFixed(2)} Hz`);
+  await shot('16-keyboard');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  check('Enter flips the quantize switch', (await nodeAt(1)).free === true);
+  await page.keyboard.press('Meta+d');
+  s = await state();
+  const twin = await nodeAt(2);
+  check('Cmd+D duplicates the node with its settings, and selects the copy', s.nodes === 3 && twin.type === 'triangle' && twin.free === true && twin.params.freq === upHz && s.inspector === twin.id);
+  await page.keyboard.press('Alt+ArrowRight');
+  check('Alt+arrows nudge it', (await nodeAt(2)).x === twin.x + 16);
+  await page.keyboard.press('Backspace');
+  check('Backspace deletes it', (await state()).nodes === 2);
+  await page.evaluate((id) => window.__nodewaves.store.connect(id, 'out', 'input'), keyed.id);
+  await page.waitForTimeout(400);
+  const loud = await page.evaluate(() => window.__nodewaves.engine.finalLevel().rms);
+  await page.keyboard.press('m');
+  await page.waitForTimeout(400);
+  const hushed = await page.evaluate(() => window.__nodewaves.engine.finalLevel().rms);
+  await page.keyboard.press('m');
+  await page.waitForTimeout(400);
+  const unmuted = await page.evaluate(() => window.__nodewaves.engine.finalLevel().rms);
+  check('M mutes everything and brings it back', loud > 0.002 && hushed < 1e-4 && unmuted > 0.002, `${loud.toFixed(4)} / ${hushed.toFixed(5)} / ${unmuted.toFixed(4)}`);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('?');
+  check('? opens settings on the list of keys', (await page.locator('#settings-modal').isVisible()) && (await page.locator('#settings-modal details:not(.credits)').getAttribute('open')) !== null);
+  await settle(250);
+  await shot('11b-keys');
+  const camBefore2 = (await state()).cam;
+  await hold('d', 200);
+  check('the board stays put while a modal is open', (await state()).cam.x === camBefore2.x);
+  await page.keyboard.press('Escape');
+  await settle(260);
+  check('Esc closes it', !(await page.locator('#settings-modal').isVisible()));
+
+  // 16c. Folds inside folds, and wiring into and out of a fold without opening it.
+  const folds = await page.evaluate(() => {
+    const { store, ui } = window.__nodewaves;
+    store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 0.5 } }], wires: [], groups: [] });
+    ui.cam = { x: 0, y: 0, k: 1 };
+    const a = store.addNode('sine', -330, -90);
+    const b = store.addNode('saw', -330, 60);
+    const f = store.addNode('lowpass', -170, -20);
+    const inner = store.groupNodes([a.id, b.id]);
+    return { a: a.id, b: b.id, f: f.id, inner: inner.id };
+  });
+  await stroke(loop(CX - 250, CY - 10, 140, 110, 48));
+  const outer = await page.evaluate(() => {
+    const { store } = window.__nodewaves;
+    const top = store.patch.groups.find((g) => !g.group);
+    return top && { id: top.id, x: top.x, y: top.y, nested: store.patch.groups.filter((g) => g.group === top.id).length };
+  });
+  check('a loop around a fold and a node folds the fold inside a new one', outer && outer.nested === 1 && (await state()).groups === 2);
+  await settle(200);
+  await shot('17-nested-fold');
+  // Out: press the fold's rim, pass out through the saw, and on to the speaker.
+  const rimAt = { x: CX + outer.x + 31, y: CY + outer.y };
+  const via = await page.evaluate(([g, n]) => window.__nodewaves.outletCenter(g, n), [outer.id, folds.b]);
+  const speakerIn = await page.evaluate((from) => window.__nodewaves.portCenter(from, 'out', 'input'), folds.b);
+  const awayX = via.x + (via.x - (CX + outer.x)) * 0.6;
+  const awayY = via.y + (via.y - (CY + outer.y)) * 0.6;
+  await page.mouse.move(rimAt.x, rimAt.y);
+  await page.mouse.down();
+  for (const [x, y] of line(rimAt.x, rimAt.y, via.x, via.y, 8)) await page.mouse.move(x, y);
+  await shot('18-fold-out');
+  for (const [x, y] of line(via.x, via.y, awayX, awayY, 4)) await page.mouse.move(x, y);
+  for (const [x, y] of line(awayX, awayY, speakerIn.x, speakerIn.y, 12)) await page.mouse.move(x, y);
+  await page.mouse.up();
+  let foldWire = await page.evaluate(() => window.__nodewaves.store.patch.wires.at(-1));
+  check('a wire can be pulled out of a fold, from the member you pass through', foldWire?.from === folds.b && foldWire?.to === 'out', JSON.stringify(foldWire));
+  // In: a new sine wires straight onto the folded filter's freq.
+  const lone = await page.evaluate(() => window.__nodewaves.store.addNode('square', 180, -220).id);
+  await settle(200);
+  const target = await page.evaluate(([from, g, to]) => window.__nodewaves.inletCenter(from, g, to, 'freq'), [lone, outer.id, folds.f]);
+  await page.mouse.move(CX + 180 - 31, CY - 220);
+  await page.mouse.down();
+  for (const [x, y] of line(CX + 180 - 31, CY - 220, target.x, target.y, 16)) await page.mouse.move(x, y);
+  await shot('19-fold-in');
+  await page.mouse.up();
+  foldWire = await page.evaluate(() => window.__nodewaves.store.patch.wires.at(-1));
+  check('and into one: every port inside fans out to choose from', foldWire?.from === lone && foldWire?.to === folds.f && foldWire?.port === 'freq', JSON.stringify(foldWire));
+  await page.evaluate(() => {
+    const { store } = window.__nodewaves;
+    store.expandGroup(store.patch.groups.find((g) => !g.group).id);
+  });
+  check('unfolding goes one level at a time', (await state()).groups === 1);
+
+  // 16d. Themes.
+  await page.click('#settings');
+  await settle(250);
+  check('settings offer a swatch for every theme', (await page.locator('#settings-modal .swatch').count()) === 18);
+  await page.locator('#settings-modal .swatch[title="electric kiwi"]').click();
+  const kiwi = await page.evaluate(() => ({
+    bg: getComputedStyle(document.body).backgroundColor,
+    canvas: window.__nodewaves && document.querySelector('meta[name=theme-color]').content,
+    saved: JSON.parse(localStorage.getItem('nodewaves.settings.v1')).theme,
+  }));
+  check('choosing a theme repaints the page and is remembered', kiwi.bg === 'rgb(0, 0, 0)' && kiwi.canvas === '#000000' && kiwi.saved === 'electric-kiwi', JSON.stringify(kiwi));
+  await settle(250);
+  await shot('20-theme-kiwi');
+  await page.locator('#settings-modal .swatch[title="burnt sienna"]').click();
+  await page.keyboard.press('Escape');
+  await page.evaluate((text) => window.__nodewaves.store.load(JSON.parse(text)), readFileSync('examples/pluck-garden.nodewaves.json', 'utf8'));
+  await settle(400);
+  await shot('21-theme-sienna');
+  await page.click('#settings');
+  await page.locator('#settings-modal .swatch[title="night"]').click();
+  await page.keyboard.press('Escape');
+
+  // 16b. The speaker guard.
+  const guardOn = (sel) => page.locator(sel).isVisible();
+  const slam = await page.evaluate(() => {
+    const { store, engine, settings } = window.__nodewaves;
+    settings.volume = 1;
+    engine.setVolume(1);
+    engine.tuneGuard(1.5);
+    store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 1 } }], wires: [], groups: [] });
+    for (const [i, hz] of [110, 165, 247].entries()) {
+      const n = store.addNode('square', -200, -150 + i * 150);
+      store.setParam(n.id, 'freq', hz);
+      store.setParam(n.id, 'gain', 8);
+      store.connect(n.id, 'out', 'input');
+    }
+  });
+  await page.waitForTimeout(1000);
+  const hot = await page.evaluate(() => {
+    const { engine } = window.__nodewaves;
+    return { into: engine.level('out'), out: engine.finalLevel(), reduction: engine.guard.reduction };
+  });
+  check('a slammed patch is turned down to the loudness cap', hot.into > 0.9 && hot.out.rms <= 0.29 && hot.out.peak <= 0.95 && hot.reduction > 6, `rms ${hot.out.rms.toFixed(3)}, peak ${hot.out.peak.toFixed(3)}, -${hot.reduction.toFixed(1)} dB`);
+  await shot('14-redline');
+  await page.waitForTimeout(1600);
+  await settle(100);
+  const cut = await page.evaluate(() => ({ tripped: window.__nodewaves.engine.guard.tripped, out: window.__nodewaves.engine.finalLevel() }));
+  check('kept there, it is cut off, and says why', cut.tripped && cut.out.rms < 0.01 && (await guardOn('#guard')) && (await page.textContent('#guard')).includes('sound stopped'), `rms ${cut.out.rms.toFixed(4)}`);
+  await shot('15-cut-off');
+  const volBefore = await page.evaluate(() => window.__nodewaves.settings.volume);
+  await page.locator('#guard .btn', { hasText: 'play quieter' }).click();
+  await page.waitForTimeout(500);
+  const resumed = await page.evaluate(() => ({ vol: window.__nodewaves.settings.volume, out: window.__nodewaves.engine.finalLevel() }));
+  const bannerGone = !(await guardOn('#guard'));
+  check('resume quieter brings the sound back at a lower volume', bannerGone && resumed.vol < volBefore && resumed.out.rms > 0.01, `volume ${volBefore} to ${resumed.vol}, banner gone ${bannerGone}, rms ${resumed.out.rms.toFixed(4)}`);
+
+  // An offset (steps wired straight to the speaker) never reaches the speakers as a push on the cone.
+  await page.evaluate(() => {
+    const { store, engine } = window.__nodewaves;
+    engine.tuneGuard(60);
+    engine.setVolume(1);
+    store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 0.5 } }], wires: [], groups: [] });
+    const st = store.addNode('steps', -200, 0);
+    store.connect(st.id, 'out', 'input');
+  });
+  await page.waitForTimeout(1500);
+  const dc = await page.evaluate(() => ({ into: window.__nodewaves.engine.level('out'), out: window.__nodewaves.engine.finalLevel() }));
+  check('a constant offset is filtered out before the speakers', dc.into > 0.1 && Math.abs(dc.out.mean) < 0.02, `in ${dc.into.toFixed(3)}, out mean ${dc.out.mean.toFixed(4)}`);
+
+  // An invalid signal (what an unstable filter produces) is silenced, the patch rebuilt, and the sound comes back.
+  await page.evaluate(() => {
+    const { store } = window.__nodewaves;
+    store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 0.5 } }], wires: [], groups: [] });
+    const n = store.addNode('sine', -200, 0);
+    store.connect(n.id, 'out', 'input');
+  });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const { engine } = window.__nodewaves;
+    const poison = engine.ctx.createScriptProcessor(1024, 1, 1);
+    poison.onaudioprocess = (e) => e.outputBuffer.getChannelData(0).fill(NaN);
+    poison.connect(engine.volume);
+    window.__poison = poison;
+  });
+  await page.waitForTimeout(400);
+  const blown = await page.evaluate(() => ({ blowups: window.__nodewaves.engine.guard.blowups, out: window.__nodewaves.engine.finalLevel() }));
+  await page.evaluate(() => window.__poison.disconnect());
+  await page.waitForTimeout(900);
+  const healed = await page.evaluate(() => window.__nodewaves.engine.finalLevel());
+  check('an invalid signal is caught and silenced', blown.blowups > 0 && Number.isFinite(blown.out.rms) && blown.out.peak < 0.95, `blowups ${blown.blowups}`);
+  check('and the sound comes back once it stops', healed.rms > 0.01, `rms ${healed.rms.toFixed(3)}`);
+
+  // With the guard off, the same slammed patch is not turned down.
+  await page.evaluate(() => {
+    const { store, engine } = window.__nodewaves;
+    engine.setGuard(false);
+    store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 1 } }], wires: [], groups: [] });
+    for (const hz of [110, 165, 247]) {
+      const n = store.addNode('square', -200, 0);
+      store.setParam(n.id, 'freq', hz);
+      store.setParam(n.id, 'gain', 8);
+      store.connect(n.id, 'out', 'input');
+    }
+  });
+  await page.waitForTimeout(700);
+  const unguarded = await page.evaluate(() => window.__nodewaves.engine.finalLevel());
+  check('with the guard off, nothing caps the loudness', unguarded.rms > 0.3, `rms ${unguarded.rms.toFixed(3)}`);
+  await page.evaluate(() => window.__nodewaves.engine.setGuard(true));
+
+  // 17. A first visit: the tour hands the instrument out a piece at a time.
+  const fresh = await browser.newPage({ viewport: { width: W, height: H } });
+  fresh.on('pageerror', (e) => errors.push(String(e)));
+  fresh.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await fresh.goto(url);
+  const tourState = () =>
+    fresh.evaluate(() => {
+      const { tour, ui, store } = window.__nodewaves;
+      return { step: tour.step, finished: tour.finished, types: ui.picker?.types ?? null, nodes: store.patch.nodes.length, wires: store.patch.wires.length };
+    });
+  const card = () => fresh.locator('#lesson').innerText();
+  check('a first visit opens on the first lesson', (await card()).includes('make a sound'));
+  check('the card has no lesson counter', !/\d+\s*\/\s*12/.test(await card()));
+  const frameA = await fresh.evaluate(() => document.querySelector('#lesson canvas').toDataURL());
+  await fresh.waitForTimeout(400);
+  const frameB = await fresh.evaluate(() => document.querySelector('#lesson canvas').toDataURL());
+  check('a little looping scene plays above the lesson', frameA !== frameB && frameA.length > 2000);
+  const gone = (sel) => fresh.locator(sel).evaluate((el) => el.classList.contains('gone'));
+  await fresh.waitForTimeout(60);
+  check('with the patches menu still locked', await gone('#patches'));
+  await fresh.mouse.click(CX - 260, CY);
+  let t = await tourState();
+  check('the first picker offers only the sine', JSON.stringify(t.types) === '["sine"]', JSON.stringify(t.types));
+  await fresh.waitForTimeout(350);
+  await fresh.screenshot({ path: `${SHOTS}/12-tour-start.png` });
+  const only = await fresh.evaluate(() => window.__nodewaves.tileCenter('sine'));
+  await fresh.mouse.click(only.x, only.y);
+  await fresh.waitForTimeout(350);
+  t = await tourState();
+  check('placing it finishes lesson one', t.step === 1 && (await card()).includes('nice'));
+  await fresh.screenshot({ path: `${SHOTS}/12-tour-nice.png` });
+  await fresh.mouse.move(CX - 260 + 31, CY);
+  await fresh.mouse.down();
+  for (const [x, y] of line(CX - 260 + 31, CY, CX - 20, CY)) await fresh.mouse.move(x, y);
+  await fresh.mouse.up();
+  t = await tourState();
+  check('wiring it to the speaker finishes lesson two', t.step === 2 && t.wires === 1);
+  const slash = line(CX - 130, CY - 70, CX - 126, CY + 70);
+  await fresh.mouse.move(...slash[0]);
+  await fresh.mouse.down();
+  for (const [x, y] of slash.slice(1)) await fresh.mouse.move(x, y);
+  await fresh.mouse.up();
+  check('cutting works during the tour too', (await tourState()).wires === 0);
+  await fresh.keyboard.press('Meta+z');
+  check('and undo brings the wire back', (await tourState()).wires === 1);
+  await fresh.mouse.click(CX - 260, CY);
+  await fresh.keyboard.press('Backspace');
+  t = await tourState();
+  check('deleting a node works during the tour too', t.nodes === 1 && t.wires === 0);
+  await fresh.keyboard.press('Meta+z');
+  t = await tourState();
+  check('and undo brings it back', t.nodes === 2 && t.wires === 1 && t.step === 2);
+  await fresh.mouse.click(CX - 260, CY);
+  const freqRow = await fresh.evaluate(() => window.__nodewaves.rowCenter(0));
+  await fresh.mouse.move(freqRow.x, freqRow.y);
+  await fresh.mouse.down();
+  await fresh.mouse.move(freqRow.x + 60, freqRow.y, { steps: 6 });
+  await fresh.mouse.up();
+  await fresh.keyboard.press('Escape');
+  t = await tourState();
+  check('sweeping the pitch finishes lesson three', t.step === 3 && (await card()).includes('unlocked'));
+  await fresh.waitForTimeout(2800);
+  check('then the card moves on to the next lesson', (await card()).includes('wobble'));
+  await fresh.mouse.click(CX + 260, CY - 100);
+  t = await tourState();
+  const marked = await fresh.evaluate(() => [...window.__nodewaves.ui.fresh]);
+  check('the picker grows with what was unlocked, marked as new', t.types.join() === 'sine,triangle,saw,square' && marked.length === 3, `${t.types.join()} / new: ${marked.join()}`);
+  await fresh.waitForTimeout(350);
+  await fresh.screenshot({ path: `${SHOTS}/13-tour-unlocked.png` });
+  await fresh.keyboard.press('Escape');
+  await fresh.click('#lesson .skip');
+  await fresh.waitForTimeout(60);
+  t = await tourState();
+  const skipped = { finished: t.finished, patches: !(await gone('#patches')), card: await fresh.locator('#lesson').isHidden() };
+  check('skipping the tour unlocks everything', skipped.finished && skipped.patches && skipped.card, JSON.stringify(skipped));
+  await fresh.click('#settings');
+  await fresh.locator('#settings-modal .link', { hasText: 'again' }).click();
+  t = await tourState();
+  const kept = await fresh.evaluate(() => window.__nodewaves.library.list().length);
+  check('the tour can be taken again, on a fresh patch, keeping the old one', t.step === 0 && !t.finished && t.nodes === 1 && kept === 2, `step ${t.step}, ${t.nodes} nodes, ${kept} patches`);
+  await fresh.close();
+
+  // 18. A visitor who already had a patch from before the library keeps it, and skips the tour.
+  const old = await browser.newPage({ viewport: { width: W, height: H } });
+  old.on('pageerror', (e) => errors.push(String(e)));
+  // Plant the old-style save from another page on the same site, before the app ever runs.
+  await old.goto(new URL('robots.txt', url).href);
+  await old.evaluate((text) => localStorage.setItem('nodewaves.patch.v1', text), readFileSync('examples/pluck-garden.nodewaves.json', 'utf8'));
+  await old.goto(url);
+  const returning = await old.evaluate(() => {
+    const { store, tour, library } = window.__nodewaves;
+    return { nodes: store.patch.nodes.length, finished: tour.finished, name: library.current?.name };
+  });
+  check('an existing patch carries over into the library', returning.nodes === 13 && returning.name === 'first sketch' && returning.finished, JSON.stringify(returning));
+  await old.close();
+
+  // 19. What visitors get: no debug handle, and assets that load from a subfolder.
   const plain = await browser.newPage({ viewport: { width: W, height: H } });
   const plainErrors = [];
   plain.on('pageerror', (e) => plainErrors.push(String(e)));

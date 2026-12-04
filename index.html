@@ -78,7 +78,8 @@
           "Rhythm and melody on a shared clock",
           "Pitches that settle on a musical scale",
           "Wires that show live waveforms",
-          "Save and load patches as files"
+          "A library of patches that save themselves",
+          "A guided tour that unlocks the instrument step by step"
         ]
       }
     </script>
@@ -86,13 +87,46 @@
   <body>
     <canvas id="canvas" aria-label="Synth patch canvas. Tap anywhere to add a sound node."></canvas>
 
-    <button id="save" class="chrome tl" type="button" aria-label="Save patch" title="Save patch as a file. Drop a patch file anywhere to load it.">
-      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M4 16h12" /></svg>
-    </button>
+    <!-- Each corner holds one family of tools. Most appear only when there is something for them to do. -->
+    <div class="corner tl">
+      <button id="patches" class="chrome" type="button" aria-label="Patches" aria-haspopup="dialog" aria-expanded="false" aria-controls="patches-modal" title="Your patches">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3.5 7 10 3.8 16.5 7 10 10.2zM3.5 10.4 10 13.6l6.5-3.2M3.5 13.8 10 17l6.5-3.2" /></svg>
+      </button>
+      <button id="patch-name" class="name" type="button" aria-hidden="true" tabindex="-1"></button>
+    </div>
 
-    <button id="trash" class="chrome br" type="button" aria-label="Delete" title="Drag a node here to delete it">
-      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
-    </button>
+    <div class="corner tr">
+      <button id="settings" class="chrome" type="button" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-modal" title="Settings">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3 6h8M15 6h2M3 14h3M10 14h7" /><circle cx="13" cy="6" r="2" /><circle cx="8" cy="14" r="2" /></svg>
+      </button>
+    </div>
+
+    <div class="corner bl">
+      <aside id="lesson" class="lesson" aria-live="polite" hidden></aside>
+      <div class="tools">
+        <button id="undo" class="chrome gone" type="button" aria-label="Undo" title="Undo">
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M7.5 4.5 4 8l3.5 3.5M4 8h8.5a3.75 3.75 0 0 1 0 7.5H10" /></svg>
+        </button>
+        <button id="redo" class="chrome gone" type="button" aria-label="Redo" title="Redo">
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M12.5 4.5 16 8l-3.5 3.5M16 8H7.5a3.75 3.75 0 0 0 0 7.5H10" /></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="corner br">
+      <button id="fit" class="chrome gone" type="button" aria-label="Show the whole patch" title="Show the whole patch (F)">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4" /></svg>
+      </button>
+      <button id="trash" class="chrome gone" type="button" aria-label="Delete" title="Drag a node here to delete it">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+      </button>
+    </div>
+
+    <div id="guard" class="guard" role="alert" hidden></div>
+
+    <dialog id="patches-modal" class="modal" aria-label="Patches"></dialog>
+    <dialog id="settings-modal" class="modal" aria-label="Settings"></dialog>
+    <input id="file" type="file" accept=".json,application/json" hidden />
 
     <noscript>nodewaves is an interactive synthesizer and needs JavaScript to run.</noscript>
 

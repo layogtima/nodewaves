@@ -60,6 +60,8 @@ export interface PatchNode {
   /** A steps node's melody: one scale degree per step. Always STEP_SLOTS long. */
   steps?: number[];
   group?: string;
+  /** Quantize off: pitch and rate sweep freely instead of settling on notes and beats. */
+  free?: boolean;
 }
 
 export interface Wire {
@@ -71,8 +73,11 @@ export interface Wire {
 
 export interface Group {
   id: string;
+  /** World position, or the offset from the parent fold's centre when folded inside one. */
   x: number;
   y: number;
+  /** The fold this fold sits inside, if any. */
+  group?: string;
 }
 
 export interface Patch {
@@ -364,7 +369,45 @@ export function snapRate(rate: number): number {
   return best;
 }
 
-/** Applies a param's snapping, unless `free` (Shift held). */
+/**
+ * One keyboard step of a setting, up (dir 1) or down (-1). Quantized pitch
+ * moves to the next note of the scale and quantized rate to the next beat;
+ * unquantized pitch moves a semitone (fine: a tenth of one). Whole numbers
+ * move by one, linear settings by a fortieth of their range, and the rest by
+ * about 10% (fine: 1%).
+ */
+export function nudgeValue(spec: ParamSpec, v: number, dir: 1 | -1, fine: boolean, free: boolean): number {
+  const { min, max } = spec;
+  if (spec.snap === 'int') return clamp(Math.round(v) + dir, min, max);
+  if (spec.linear) return clamp(v + (dir * (max - min)) / (fine ? 400 : 40), min, max);
+  const snapped = !free && !fine;
+  if (spec.snap === 'note' && snapped && v >= LOWEST_NOTE_HZ) {
+    let c = v;
+    for (let i = 0; i < 6; i++) {
+      c *= 2 ** (dir / 12);
+      const s = snapNote(c);
+      if (Math.abs(Math.log2(s / v)) > 1e-4) return clamp(s, min, max);
+    }
+    return v;
+  }
+  if (spec.snap === 'rate' && snapped) {
+    const next = dir > 0 ? RATES.find((r) => r > v * 1.0001) : [...RATES].reverse().find((r) => r < v * 0.9999);
+    if (next !== undefined) return clamp(next, min, max);
+  }
+  const factor = spec.snap === 'note' ? 2 ** ((fine ? 0.1 : 1) / 12) : fine ? 1.01 : 1.1;
+  const floor = min > 0 ? min : (spec.floor ?? 0.001);
+  if (v <= 0) return dir > 0 ? clamp(floor, min, max) : clamp(0, min, max);
+  const next = v * factor ** dir;
+  if (min <= 0 && next < floor) return 0;
+  return clamp(next, min, max);
+}
+
+/** True if a node type has a setting that settles on notes or beats, so quantize means something. */
+export function quantizable(type: NodeType): boolean {
+  return SPECS[type].params.some((p) => p.snap === 'note' || p.snap === 'rate');
+}
+
+/** Applies a param's snapping, unless `free` (quantize off, or Shift held). */
 export function snapParam(spec: ParamSpec, v: number, free: boolean): number {
   if (spec.snap === 'int') return clamp(Math.round(v), spec.min, spec.max); // never fractional
   if (free || !spec.snap) return v;
@@ -381,9 +424,21 @@ export function formatValue(v: number): string {
   return String(rounded);
 }
 
-/** A value as the inspector shows it: with its unit, and its note name if it has one. */
-export function formatParam(spec: ParamSpec, v: number): string {
-  const text = formatValue(v) + (spec.unit ?? '');
+/** Four significant digits; thousands as 1.234k. */
+function formatFine(v: number): string {
+  if (v === 0) return '0';
+  const rounded = Number(v.toPrecision(4));
+  if (Math.abs(rounded) >= 1000) return `${Number((rounded / 1000).toPrecision(4))}k`;
+  return String(rounded);
+}
+
+/**
+ * A value as the inspector shows it: with its unit, and its note name if it has one.
+ * Unquantized, pitch and rate get a fourth digit, since the fine detail is the point.
+ */
+export function formatParam(spec: ParamSpec, v: number, free = false): string {
+  const fine = free && (spec.snap === 'note' || spec.snap === 'rate');
+  const text = (fine ? formatFine(v) : formatValue(v)) + (spec.unit ?? '');
   const note = spec.snap === 'note' ? noteName(v) : null;
   return note ? `${note} · ${text}` : text;
 }
@@ -397,6 +452,50 @@ function num(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+// --- folds -------------------------------------------------------------------
+
+export function groupById(patch: Patch, id: string): Group | undefined {
+  return patch.groups.find((g) => g.id === id);
+}
+
+/** The outermost fold around something folded, or null if it is not folded. */
+export function outermost(patch: Patch, item: { group?: string }): Group | null {
+  let g = item.group ? groupById(patch, item.group) : undefined;
+  if (!g) return null;
+  const seen = new Set<string>();
+  while (g.group && !seen.has(g.id)) {
+    seen.add(g.id);
+    const up = groupById(patch, g.group);
+    if (!up) break;
+    g = up;
+  }
+  return g;
+}
+
+/** True if a node or fold sits inside fold `id`, at any depth. */
+export function isInside(patch: Patch, item: { group?: string }, id: string): boolean {
+  const seen = new Set<string>();
+  let at = item.group;
+  while (at && !seen.has(at)) {
+    if (at === id) return true;
+    seen.add(at);
+    at = groupById(patch, at)?.group;
+  }
+  return false;
+}
+
+/** Every node inside a fold, at any depth. */
+export function groupNodes(patch: Patch, id: string): PatchNode[] {
+  return patch.nodes.filter((n) => isInside(patch, n, id));
+}
+
+/** How many folds deep the deepest thing inside fold `id` sits (1 for a plain fold). */
+export function foldDepth(patch: Patch, id: string): number {
+  let depth = 1;
+  for (const g of patch.groups) if (g.group === id) depth = Math.max(depth, 1 + foldDepth(patch, g.id));
+  return depth;
+}
+
 /**
  * Builds a well-formed patch from untrusted data (a dropped file, old
  * localStorage). Throws if it is not a patch at all; repairs anything smaller.
@@ -406,12 +505,26 @@ export function validatePatch(raw: unknown): Patch {
   const patch: Patch = { version: 1, nodes: [], wires: [], groups: [] };
 
   const groupIds = new Set<string>();
+  const parents = new Map<string, string>();
   if (Array.isArray(raw.groups)) {
     for (const g of raw.groups) {
       if (!isObj(g) || typeof g.id !== 'string' || groupIds.has(g.id)) continue;
       groupIds.add(g.id);
       patch.groups.push({ id: g.id, x: num(g.x, 0), y: num(g.y, 0) });
+      if (typeof g.group === 'string') parents.set(g.id, g.group);
     }
+  }
+  // Folds inside folds: keep a parent link only if it exists and does not lead back round in a loop.
+  for (const g of patch.groups) {
+    const parent = parents.get(g.id);
+    if (!parent || !groupIds.has(parent)) continue;
+    const seen = new Set([g.id]);
+    let at: string | undefined = parent;
+    while (at && !seen.has(at)) {
+      seen.add(at);
+      at = patch.groups.find((x) => x.id === at)?.group;
+    }
+    if (!at) g.group = parent;
   }
 
   const ids = new Set<string>();
@@ -434,12 +547,19 @@ export function validatePatch(raw: unknown): Patch {
       node.steps = DEFAULT_STEPS.map((def, i) => clamp(Math.round(num(given[i], def)), 0, MAX_DEGREE));
     }
     if (type !== 'output' && typeof n.group === 'string' && groupIds.has(n.group)) node.group = n.group;
+    if (n.free === true && quantizable(type)) node.free = true;
     ids.add(n.id);
     patch.nodes.push(node);
   }
   if (!hasOutput) patch.nodes.unshift(makeNode('output', 0, 0, ids.has(OUTPUT_ID) ? uid() : OUTPUT_ID));
 
-  patch.groups = patch.groups.filter((g) => patch.nodes.some((n) => n.group === g.id));
+  // A fold with nothing in it, however deep, is dropped; its sub-folds move up a level.
+  for (;;) {
+    const empty = patch.groups.find((g) => groupNodes(patch, g.id).length === 0);
+    if (!empty) break;
+    patch.groups = patch.groups.filter((g) => g !== empty);
+    for (const g of patch.groups) if (g.group === empty.id) g.group = empty.group;
+  }
 
   if (Array.isArray(raw.wires)) {
     const wireIds = new Set<string>();

@@ -20,6 +20,8 @@ import {
   validatePatch,
   wouldCycle,
   type Patch,
+  quantizable,
+  nudgeValue,
 } from '../src/model';
 
 function chain(): Patch {
@@ -78,6 +80,65 @@ describe('formatParam', () => {
   });
   it('adds units', () => {
     expect(formatParam(decay, 0.25)).toBe('0.25s');
+  });
+  it('shows a fourth digit for free pitch and rate, and only those', () => {
+    const rate = SPECS.pulse.params.find((p) => p.key === 'rate')!;
+    expect(formatParam(freq, 223.37, true)).toBe('223.4');
+    expect(formatParam(freq, 1234.5, true)).toBe('1.235k');
+    expect(formatParam(rate, 2.345, true)).toBe('2.345/s');
+    expect(formatParam(decay, 0.2346, true)).toBe('0.235s');
+  });
+});
+
+describe('nudgeValue', () => {
+  const freq = SPECS.sine.params.find((p) => p.key === 'freq')!;
+  const rate = SPECS.pulse.params.find((p) => p.key === 'rate')!;
+  const length = SPECS.steps.params.find((p) => p.key === 'length')!;
+  const fb = SPECS.echo.params.find((p) => p.key === 'feedback')!;
+  const gain = SPECS.sine.params.find((p) => p.key === 'gain')!;
+  it('walks quantized pitch along the scale', () => {
+    expect(noteName(nudgeValue(freq, 220, 1, false, false))).toBe('C4');
+    expect(noteName(nudgeValue(freq, 220, -1, false, false))).toBe('G3');
+  });
+  it('moves free pitch by a semitone, or a tenth of one', () => {
+    expect(nudgeValue(freq, 220, 1, false, true)).toBeCloseTo(233.08, 1);
+    expect(12 * Math.log2(nudgeValue(freq, 220, 1, true, false) / 220)).toBeCloseTo(0.1, 6);
+  });
+  it('walks quantized rate along the beat grid', () => {
+    expect(nudgeValue(rate, 2, 1, false, false)).toBe(3);
+    expect(nudgeValue(rate, 2, -1, false, false)).toBe(1.5);
+  });
+  it('steps whole numbers by one and linear settings by a fortieth', () => {
+    expect(nudgeValue(length, 8, 1, false, false)).toBe(9);
+    expect(nudgeValue(fb, 0.45, 1, false, false)).toBeCloseTo(0.45 + 0.95 / 40, 9);
+  });
+  it('can bring a gain down to nothing and back', () => {
+    let g = 0.002;
+    for (let i = 0; i < 10; i++) g = nudgeValue(gain, g, -1, false, false);
+    expect(g).toBe(0);
+    expect(nudgeValue(gain, 0, 1, false, false)).toBeGreaterThan(0);
+  });
+  it('stays in range', () => {
+    expect(nudgeValue(freq, 20000, 1, false, true)).toBe(20000);
+    expect(nudgeValue(length, 16, 1, false, false)).toBe(16);
+  });
+});
+
+describe('quantize', () => {
+  it('applies to anything with pitch or rate', () => {
+    expect(['sine', 'saw', 'pulse', 'steps'].every((t) => quantizable(t as 'sine'))).toBe(true);
+    expect(['lowpass', 'noise', 'echo', 'output'].some((t) => quantizable(t as 'sine'))).toBe(false);
+  });
+  it('survives saving and loading, but only where it means something', () => {
+    const patch = validatePatch({
+      nodes: [
+        { id: 'a', type: 'sine', x: 0, y: 0, params: { freq: 223.4 }, free: true },
+        { id: 'b', type: 'lowpass', x: 0, y: 0, params: {}, free: true },
+        { id: 'c', type: 'pulse', x: 0, y: 0, params: {}, free: 'yes' },
+      ],
+    });
+    expect(patch.nodes.map((n) => n.free)).toEqual([undefined, true, undefined, undefined]);
+    expect(patch.nodes[1].params.freq).toBe(223.4);
   });
 });
 

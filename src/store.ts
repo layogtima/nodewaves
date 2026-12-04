@@ -6,6 +6,10 @@ import {
   wouldCycle,
   clamp,
   MAX_DEGREE,
+  quantizable,
+  snapParam,
+  groupNodes,
+  isInside,
   randomSteps,
   SPECS,
   type Group,
@@ -15,6 +19,16 @@ import {
 } from './model';
 
 export type ConnectResult = 'ok' | 'cycle' | 'duplicate' | 'invalid';
+
+/** What a person just did to the patch, reported after it is done. The tour listens to these. */
+export type StoreAction =
+  | { kind: 'add'; id: string; type: NodeType }
+  | { kind: 'connect'; from: string; to: string; port: string }
+  | { kind: 'param'; id: string; key: string }
+  | { kind: 'steps'; id: string }
+  | { kind: 'cut'; count: number }
+  | { kind: 'delete' }
+  | { kind: 'group' };
 
 const UNDO_LIMIT = 200;
 
@@ -28,6 +42,7 @@ export class Store {
   private redoStack: string[] = [];
   private depth = 0;
   private listeners = new Set<() => void>();
+  private actionListeners = new Set<(action: StoreAction) => void>();
 
   constructor(patch: Patch = createPatch()) {
     this.patch = patch;
@@ -36,6 +51,24 @@ export class Store {
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  /** Called after each deliberate change, never for undo, redo or loading. */
+  onAction(fn: (action: StoreAction) => void): () => void {
+    this.actionListeners.add(fn);
+    return () => this.actionListeners.delete(fn);
+  }
+
+  private act(action: StoreAction): void {
+    for (const fn of this.actionListeners) fn(action);
+  }
+
+  get canUndo(): boolean {
+    return this.undoStack.length > 0 && !this.busy;
+  }
+
+  get canRedo(): boolean {
+    return this.redoStack.length > 0 && !this.busy;
   }
 
   /** True while a transaction (for example a drag) is open. */
@@ -94,19 +127,38 @@ export class Store {
     return true;
   }
 
-  /** Swaps in a whole new patch (file load). Undoable. */
-  replace(patch: Patch): void {
-    this.tx(() => {
-      this.patch = patch;
-    });
+  /** Opens a different patch. It starts with a fresh history: undo never crosses into another patch. */
+  load(patch: Patch): void {
+    this.depth = 0;
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.patch = patch;
+    this.emit();
   }
 
   addNode(type: NodeType, x: number, y: number): PatchNode {
-    return this.tx(() => {
+    const node = this.tx(() => {
       const node = makeNode(type, x, y);
       this.patch.nodes.push(node);
       return node;
     });
+    this.act({ kind: 'add', id: node.id, type });
+    return node;
+  }
+
+  /** A new node with the same settings as `source` (not its wires), at x, y. */
+  addCopy(source: PatchNode, x: number, y: number): PatchNode | null {
+    if (source.type === 'output') return null;
+    const node = this.tx(() => {
+      const node = makeNode(source.type, x, y);
+      node.params = { ...source.params };
+      if (source.steps) node.steps = [...source.steps];
+      if (source.free) node.free = true;
+      this.patch.nodes.push(node);
+      return node;
+    });
+    this.act({ kind: 'add', id: node.id, type: node.type });
+    return node;
   }
 
   /** Continuous: wrap a drag in begin()/end() so it is a single undo step. */
@@ -123,7 +175,9 @@ export class Store {
     const spec = node && SPECS[node.type].params.find((p) => p.key === key);
     if (!node || !spec) return null;
     const v = clamp(value, spec.min, spec.max);
+    if (node.params[key] === v) return v;
     node.params[key] = v;
+    this.act({ kind: 'param', id, key });
     return v;
   }
 
@@ -134,6 +188,7 @@ export class Store {
     const d = clamp(Math.round(degree), 0, MAX_DEGREE);
     if (steps[index] === d) return false;
     steps[index] = d;
+    this.act({ kind: 'steps', id });
     return true;
   }
 
@@ -148,14 +203,18 @@ export class Store {
     this.tx(() => {
       this.patch.wires.push({ id: uid(), from, to, port });
     });
+    this.act({ kind: 'connect', from, to, port });
     return 'ok';
   }
 
   cutWires(ids: string[]): void {
     const kill = new Set(ids);
+    const before = this.patch.wires.length;
     this.tx(() => {
       this.patch.wires = this.patch.wires.filter((w) => !kill.has(w.id));
     });
+    const count = before - this.patch.wires.length;
+    if (count > 0) this.act({ kind: 'cut', count });
   }
 
   private removeNodes(ids: Set<string>): void {
@@ -168,47 +227,82 @@ export class Store {
     const node = nodeById(this.patch, id);
     if (!node || node.type === 'output') return false;
     this.tx(() => this.removeNodes(new Set([id])));
+    this.act({ kind: 'delete' });
     return true;
   }
 
+  /** Deletes a fold and everything in it, folds inside it included. */
   deleteGroup(id: string): boolean {
     if (!this.patch.groups.some((g) => g.id === id)) return false;
     this.tx(() => {
-      this.removeNodes(new Set(this.patch.nodes.filter((n) => n.group === id).map((n) => n.id)));
-      this.patch.groups = this.patch.groups.filter((g) => g.id !== id);
+      this.removeNodes(new Set(groupNodes(this.patch, id).map((n) => n.id)));
+      this.patch.groups = this.patch.groups.filter((g) => g.id !== id && !isInside(this.patch, g, id));
     });
+    this.act({ kind: 'delete' });
     return true;
   }
 
-  /** Collapses ungrouped, non-output nodes into one group at their centroid. */
+  /**
+   * Folds two or more things on the canvas into one, at their centroid. Nodes
+   * and folds can both go in, so folds can hold folds. The output stays out.
+   */
   groupNodes(ids: string[]): Group | null {
-    const members = this.patch.nodes.filter((n) => ids.includes(n.id) && !n.group && n.type !== 'output');
+    const nodes = this.patch.nodes.filter((n) => ids.includes(n.id) && !n.group && n.type !== 'output');
+    const folds = this.patch.groups.filter((g) => ids.includes(g.id) && !g.group);
+    const members: { x: number; y: number; group?: string }[] = [...nodes, ...folds];
     if (members.length < 2) return null;
-    return this.tx(() => {
+    const made = this.tx(() => {
       const cx = members.reduce((s, n) => s + n.x, 0) / members.length;
       const cy = members.reduce((s, n) => s + n.y, 0) / members.length;
       const group: Group = { id: uid(), x: cx, y: cy };
-      for (const n of members) {
-        n.group = group.id;
-        n.x -= cx;
-        n.y -= cy;
+      for (const m of members) {
+        m.group = group.id;
+        m.x -= cx;
+        m.y -= cy;
       }
       this.patch.groups.push(group);
       return group;
     });
+    this.act({ kind: 'group' });
+    return made;
   }
 
+  /** Unfolds one level: what was directly inside moves out to where the fold was. */
   expandGroup(id: string): boolean {
     const group = this.patch.groups.find((g) => g.id === id);
     if (!group) return false;
     this.tx(() => {
-      for (const n of this.patch.nodes) {
-        if (n.group !== id) continue;
-        n.x += group.x;
-        n.y += group.y;
-        delete n.group;
+      const children: { x: number; y: number; group?: string }[] = [
+        ...this.patch.nodes.filter((n) => n.group === id),
+        ...this.patch.groups.filter((g) => g.group === id),
+      ];
+      for (const c of children) {
+        c.x += group.x;
+        c.y += group.y;
+        if (group.group) c.group = group.group;
+        else delete c.group;
       }
       this.patch.groups = this.patch.groups.filter((g) => g.id !== id);
+    });
+    return true;
+  }
+
+  /**
+   * Turns quantize on or off for a node. Turning it on settles pitch and rate
+   * on the nearest note and beat straight away, so what you hear matches the switch.
+   */
+  setQuantize(id: string, on: boolean): boolean {
+    const node = nodeById(this.patch, id);
+    if (!node || !quantizable(node.type) || on === !node.free) return false;
+    this.tx(() => {
+      if (!on) {
+        node.free = true;
+        return;
+      }
+      delete node.free;
+      for (const spec of SPECS[node.type].params) {
+        if (spec.snap === 'note' || spec.snap === 'rate') node.params[spec.key] = snapParam(spec, node.params[spec.key], false);
+      }
     });
     return true;
   }
@@ -217,9 +311,11 @@ export class Store {
   shuffleSteps(id: string): number[] | null {
     const node = nodeById(this.patch, id);
     if (!node?.steps) return null;
-    return this.tx(() => {
+    const steps = this.tx(() => {
       node.steps = randomSteps();
       return node.steps;
     });
+    this.act({ kind: 'steps', id });
+    return steps;
   }
 }

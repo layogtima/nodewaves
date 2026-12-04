@@ -1,7 +1,10 @@
 import type { AudioEngine } from './audio';
 import { drawGlyph } from './glyphs';
 import {
+  anchor,
   bloomLayout,
+  foldInlets,
+  foldOutlets,
   entities,
   findEntity,
   inspectorLayout,
@@ -14,6 +17,7 @@ import {
   PORT_R,
   portFan,
   wireGeoms,
+  type Camera,
   type Entity,
 } from './layout';
 import {
@@ -27,12 +31,14 @@ import {
   type Patch,
 } from './model';
 import type { Pt } from './gestures';
+import type { Settings } from './settings';
 import type { Store } from './store';
 import type { UI } from './ui';
 
 /**
- * The palette is four colours: night #1E104E, plum #452E5A, coral #FF653F
- * and gold #FFC85C. Everything else here is a tint or blend of them.
+ * The colours everything is drawn with. These are the default "night" theme
+ * (night #1E104E, plum #452E5A, coral #FF653F, gold #FFC85C); themes.ts
+ * replaces them in place when another theme is chosen.
  */
 export const COLORS = {
   /** Night: the canvas. */
@@ -68,6 +74,9 @@ const UNFURL_MS = 240;
 const UNFURL_STAGGER_MS = 14;
 const FURL_MS = 220;
 const SETTLE_MS = 280;
+/** Switching patches: how long the old one takes to go, and the camera to settle on the new. */
+const OUTGOING_MS = 320;
+const TWEEN_MS = 560;
 /** Scope timebase: a longer wire shows more time. 2.5 puts one cycle of A3 across about 80px. */
 const SAMPLES_PER_PX = 2.5;
 const TAPER = 26;
@@ -75,7 +84,7 @@ const TAPER = 26;
 const roleColor = (role: 'audio' | 'mod'): string => (role === 'audio' ? COLORS.audio : COLORS.mod);
 
 /** Glyphs are tinted by what a node is for: coral makes sound, gold moves a setting, cream shapes sound. */
-function familyColor(type: NodeType): string {
+export function familyColor(type: NodeType): string {
   const family = SPECS[type].family;
   return family === 'source' ? COLORS.audio : family === 'control' ? COLORS.mod : COLORS.line;
 }
@@ -86,12 +95,20 @@ export class Renderer {
   private dpr = 1;
   /** Smoothed peak per source node, so scope amplitude does not flicker. */
   private envs = new Map<string, number>();
+  /** The speaker guard's gain reduction, eased for display. */
+  private redline = 0;
+  /** Switching patches: the last frame of the old one, fading away over the new. */
+  private outgoing: { snap: HTMLCanvasElement; t0: number } | null = null;
+  /** The camera easing in on a newly opened patch. `set` is the last camera it wrote, to notice the user taking over. */
+  private tween: { from: Camera; to: Camera; t0: number; set: Camera } | null = null;
+  private calm = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   constructor(
     private canvas: HTMLCanvasElement,
     private store: Store,
     private engine: AudioEngine,
     private ui: UI,
+    private settings: Settings,
   ) {
     this.ctx = canvas.getContext('2d')!;
     this.resize();
@@ -111,16 +128,87 @@ export class Renderer {
     tile.width = size;
     tile.height = size;
     const g = tile.getContext('2d')!;
-    g.fillStyle = '#452E5A';
+    g.fillStyle = COLORS.faint;
     g.beginPath();
     g.arc(size / 2, size / 2, 0.75 * GRID_TILE_SCALE, 0, TAU);
     g.fill();
     this.grid = this.ctx.createPattern(tile, 'repeat');
   }
 
+  /**
+   * Starts the change to a newly loaded patch. Call before the next frame
+   * draws: the canvas still holds the old patch, which becomes the snapshot
+   * that shrinks, blurs and fades away while the new one rises in and the
+   * camera eases onto `to`.
+   */
+  transition(to: Camera): void {
+    if (this.calm || !this.canvas.width) {
+      this.ui.cam = to;
+      return;
+    }
+    const snap = document.createElement('canvas');
+    snap.width = this.canvas.width;
+    snap.height = this.canvas.height;
+    snap.getContext('2d')?.drawImage(this.canvas, 0, 0);
+    const now = performance.now();
+    this.outgoing = { snap, t0: now };
+    const from = { k: to.k * 0.84, x: to.x * 0.84, y: to.y * 0.84 };
+    this.ui.cam = from;
+    this.tween = { from, to, t0: now, set: from };
+  }
+
+  private stepTween(now: number): void {
+    const tw = this.tween;
+    if (!tw) return;
+    // Any other change to the camera means someone is steering: let them.
+    if (this.ui.cam !== tw.set) {
+      this.tween = null;
+      return;
+    }
+    const t = Math.min(1, (now - tw.t0) / TWEEN_MS);
+    const k = 1 - (1 - t) ** 3;
+    const cam = {
+      k: tw.from.k + (tw.to.k - tw.from.k) * k,
+      x: tw.from.x + (tw.to.x - tw.from.x) * k,
+      y: tw.from.y + (tw.to.y - tw.from.y) * k,
+    };
+    this.ui.cam = cam;
+    tw.set = cam;
+    if (t >= 1) this.tween = null;
+  }
+
+  /** The new patch rises out of the background while the old one's snapshot drifts back and blurs away. */
+  private drawOutgoing(now: number): void {
+    const out = this.outgoing;
+    if (!out) return;
+    const { ctx, canvas } = this;
+    const age = now - out.t0;
+    if (age > OUTGOING_MS + 200) {
+      this.outgoing = null;
+      return;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const rise = Math.min(1, Math.max(0, (age - 60) / 380));
+    ctx.globalAlpha = 1 - rise * rise * (3 - 2 * rise);
+    ctx.fillStyle = COLORS.bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const t = Math.min(1, age / OUTGOING_MS);
+    const k = t * t * (3 - 2 * t);
+    if (k < 1) {
+      const s = 1 - 0.07 * k;
+      ctx.globalAlpha = 1 - k;
+      ctx.filter = `blur(${(k * 8 * this.dpr).toFixed(1)}px)`;
+      ctx.setTransform(s, 0, 0, s, (canvas.width * (1 - s)) / 2, (canvas.height * (1 - s)) / 2);
+      ctx.drawImage(out.snap, 0, 0);
+      ctx.filter = 'none';
+    }
+    ctx.globalAlpha = 1;
+  }
+
   frame(now: number): void {
     const { ctx, canvas, dpr } = this;
     const patch = this.store.patch;
+    this.stepTween(now);
     const cam = this.ui.cam;
     const ox = canvas.width / 2;
     const oy = canvas.height / 2;
@@ -128,7 +216,7 @@ export class Renderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = COLORS.bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (this.grid) {
+    if (this.grid && this.settings.grid) {
       // Dots sit on world grid points; they fade when zoomed far out, where they would crowd.
       const s = (dpr * cam.k) / GRID_TILE_SCALE;
       const half = (GRID * GRID_TILE_SCALE) / 2;
@@ -149,6 +237,8 @@ export class Renderer {
     this.drawFan(patch);
     this.drawFlashes(now);
 
+    this.drawOutgoing(now);
+
     // Screen space: popups and ink stay the same size whatever the zoom.
     ctx.setTransform(dpr, 0, 0, dpr, ox, oy);
     this.drawInk(now);
@@ -167,7 +257,7 @@ export class Renderer {
     for (const wire of patch.wires) {
       const geom = geoms.get(wire.id);
       if (!geom) continue;
-      const scope = this.engine.scope(wire.from);
+      const scope = this.settings.scopes ? this.engine.scope(wire.from) : null;
 
       if (scope && !seen.has(wire.from)) {
         seen.add(wire.from);
@@ -251,17 +341,24 @@ export class Renderer {
     const w = this.ui.wiring;
     if (!w) return;
     const { ctx } = this;
-    const from = nodeById(patch, w.from);
-    if (!from) return;
+    const node = nodeById(patch, w.from);
+    if (!node) return;
+    // Out of a fold, the wire leaves from the fold itself.
+    const from = anchor(patch, node);
     let end: Pt = { x: w.x, y: w.y };
     let color = COLORS.dim;
-    const target = w.target ? nodeById(patch, w.target) : undefined;
-    if (target && w.port) {
-      const port = portFan(target, from, SPECS[target.type].ports).find((p) => p.key === w.port);
-      if (port) {
-        end = port;
-        color = roleColor(port.role);
-      }
+    const port = this.wireEnd(patch);
+    if (port) {
+      end = port;
+      color = roleColor(port.role);
+    }
+    if (w.outOf && !w.outOf.locked) this.drawOutlets(patch, w.outOf.group, w.from);
+    else if (w.outOf) {
+      // Out of a fold: a small glyph where the wire leaves says which member it carries.
+      const dx = end.x - from.x;
+      const dy = end.y - from.y;
+      const len = Math.hypot(dx, dy) || 1;
+      drawGlyph(ctx, node.type, from.x + (dx / len) * (NODE_R + 16), from.y + (dy / len) * (NODE_R + 16), familyColor(node.type), 0.5);
     }
     const dx = end.x - from.x;
     const dy = end.y - from.y;
@@ -276,25 +373,74 @@ export class Renderer {
     ctx.setLineDash([]);
   }
 
-  /** Labelled input ports of the node a wire is hovering near. */
+  /** Where the wire being pulled would land, if it has a port to land on. */
+  private wireEnd(patch: Patch): { x: number; y: number; role: 'audio' | 'mod' } | null {
+    const w = this.ui.wiring;
+    const node = w && nodeById(patch, w.from);
+    if (!w || !node || !w.target || !w.port) return null;
+    const source = anchor(patch, node);
+    if (w.into) {
+      const fold = findEntity(patch, 'group', w.into);
+      if (fold?.kind !== 'group') return null;
+      return foldInlets(fold.members, fold, source).inlets.find((i) => i.nodeId === w.target && i.key === w.port) ?? null;
+    }
+    const target = nodeById(patch, w.target);
+    return (target && portFan(target, source, SPECS[target.type].ports).find((p) => p.key === w.port)) ?? null;
+  }
+
+  /** Labelled input ports of the node (or every node in the fold) a wire is hovering near. */
   private drawFan(patch: Patch): void {
     const w = this.ui.wiring;
     if (!w?.target) return;
-    const { ctx } = this;
-    const from = nodeById(patch, w.from);
+    const node = nodeById(patch, w.from);
+    if (!node) return;
+    const source = anchor(patch, node);
+    if (w.into) {
+      const fold = findEntity(patch, 'group', w.into);
+      if (fold?.kind !== 'group') return;
+      const { inlets, members } = foldInlets(fold.members, fold, source);
+      for (const m of members) {
+        const on = m.nodeId === w.target;
+        this.ctx.globalAlpha = on ? 1 : 0.55;
+        drawGlyph(this.ctx, m.type, m.x, m.y, familyColor(m.type), 0.5);
+        this.ctx.globalAlpha = 1;
+      }
+      for (const inlet of inlets) this.drawPort(inlet, inlet.key, inlet.nodeId === w.target && inlet.key === w.port);
+      return;
+    }
     const target = nodeById(patch, w.target);
-    if (!from || !target) return;
-    for (const port of portFan(target, from, SPECS[target.type].ports)) {
-      const hot = port.key === w.port;
-      const color = roleColor(port.role);
+    if (!target) return;
+    for (const port of portFan(target, source, SPECS[target.type].ports)) this.drawPort(port, port.key, port.key === w.port);
+  }
+
+  private drawPort(at: { x: number; y: number; role: 'audio' | 'mod' }, label: string, hot: boolean): void {
+    const { ctx } = this;
+    const color = roleColor(at.role);
+    ctx.beginPath();
+    ctx.arc(at.x, at.y, PORT_R, 0, TAU);
+    ctx.fillStyle = hot ? color : COLORS.bg;
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    this.text(label, at.x, at.y + 0.5, { size: PORT_LABEL, color: hot ? COLORS.bg : color });
+  }
+
+  /** Pulling out of a fold: everything inside with an output, the chosen one lit. */
+  private drawOutlets(patch: Patch, groupId: string, chosen: string): void {
+    const fold = findEntity(patch, 'group', groupId);
+    if (fold?.kind !== 'group') return;
+    const { ctx } = this;
+    for (const o of foldOutlets(fold.members, fold).outlets) {
+      const on = o.nodeId === chosen;
       ctx.beginPath();
-      ctx.arc(port.x, port.y, PORT_R, 0, TAU);
-      ctx.fillStyle = hot ? color : COLORS.bg;
+      ctx.arc(o.x, o.y, PORT_R, 0, TAU);
+      ctx.fillStyle = on ? COLORS.raised : COLORS.bg;
       ctx.fill();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.3;
+      ctx.strokeStyle = on ? familyColor(o.type) : COLORS.dim;
+      ctx.lineWidth = on ? 1.8 : 1.1;
       ctx.stroke();
-      this.text(port.key, port.x, port.y + 0.5, { size: PORT_LABEL, color: hot ? COLORS.bg : color });
+      drawGlyph(ctx, o.type, o.x, o.y, familyColor(o.type), 0.55);
     }
   }
 
@@ -328,6 +474,7 @@ export class Renderer {
     const hover = ui.hover;
 
     if (e.kind === 'node' && e.id === OUTPUT_ID) {
+      this.drawRedline(e, now);
       // The output breathes with the level leaving the speakers.
       const level = Math.min(1, this.engine.level(OUTPUT_ID));
       if (level > 0.002) {
@@ -369,7 +516,8 @@ export class Renderer {
     ctx.stroke();
 
     if (e.kind === 'group') {
-      for (const r of [NODE_R - 7, NODE_R - 14]) {
+      // A fold holding folds wears one more ring.
+      for (const r of e.depth > 1 ? [NODE_R - 6, NODE_R - 11, NODE_R - 16] : [NODE_R - 7, NODE_R - 14]) {
         ctx.beginPath();
         ctx.arc(e.x, e.y, r, 0, TAU);
         ctx.lineWidth = 1.1;
@@ -400,6 +548,41 @@ export class Renderer {
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
+  }
+
+  /**
+   * When the speaker guard is turning the patch down, the speaker says so:
+   * a coral arc that grows with the reduction, and by how much.
+   */
+  private drawRedline(e: Entity, now: number): void {
+    const { ctx } = this;
+    const g = this.engine.guard;
+    // Ease the display so it reads as a meter, not a flicker.
+    this.redline += ((this.engine.running ? g.reduction : 0) - this.redline) * 0.15;
+    const db = this.redline;
+    if (this.ui.muted) {
+      this.text('muted', e.x, e.y + NODE_R + 16, { size: 10, color: COLORS.dim });
+      return;
+    }
+    if (g.tripped) {
+      this.text('stopped', e.x, e.y + NODE_R + 16, { size: 10, color: COLORS.cut });
+      return;
+    }
+    if (!this.engine.guardOn) {
+      this.text('guard off', e.x, e.y + NODE_R + 16, { size: 9, color: COLORS.cut, alpha: 0.7 });
+      return;
+    }
+    if (db < 3) return;
+    const k = Math.min(1, (db - 3) / 9);
+    const pulse = g.slam > 5 ? 0.75 + 0.25 * Math.sin(now / 120) : 1;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, NODE_R + 9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (0.15 + 0.85 * k));
+    ctx.strokeStyle = COLORS.cut;
+    ctx.globalAlpha = (0.45 + 0.5 * k) * pulse;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    this.text(`loud · −${Math.round(db)} dB`, e.x, e.y + NODE_R + 20, { size: 9, color: COLORS.cut, alpha: 0.6 + 0.4 * k });
   }
 
   // --- ink ---------------------------------------------------------------
@@ -456,7 +639,7 @@ export class Renderer {
       if (t >= 1) ui.pickerOut = null;
       else {
         const at = toScreen(ui.cam, out);
-        for (const petal of bloomLayout(at, ui.view).petals) {
+        for (const petal of bloomLayout(at, ui.view, out.types).petals) {
           if (petal.type === out.picked) continue;
           // Drift a little way back toward the centre while fading.
           const x = petal.x + (at.x - petal.x) * 0.3 * t;
@@ -468,7 +651,7 @@ export class Renderer {
 
     if (!ui.picker) return;
     const open = toScreen(ui.cam, ui.picker);
-    const L = bloomLayout(open, ui.view);
+    const L = bloomLayout(open, ui.view, ui.picker.types);
     const age = now - ui.picker.t0;
 
     // Where the chosen node will land.
@@ -489,6 +672,17 @@ export class Renderer {
       const x = open.x + (petal.x - open.x) * k;
       const y = open.y + (petal.y - open.y) * k;
       const hot = ui.hover?.kind === 'tile' && ui.hover.type === petal.type;
+      const fresh = ui.fresh.has(petal.type);
+      if (fresh) {
+        // Just unlocked: a slow gold halo until it is first used.
+        ctx.beginPath();
+        ctx.arc(x, y, PETAL_R + 5 + 1.5 * Math.sin(now / 260), 0, TAU);
+        ctx.strokeStyle = COLORS.mod;
+        ctx.globalAlpha = t * (0.55 + 0.25 * Math.sin(now / 260));
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       this.drawPetal(petal.type, x, y, PETAL_R * (0.35 + 0.65 * t) + (hot ? 3 : 0), Math.min(1, t * 1.6), hot);
 
       // Labels sit outside the ring and arrive once the petal has.
@@ -499,7 +693,7 @@ export class Renderer {
       const dy = align === 'center' ? Math.sign(Math.sin(petal.angle)) * 4 : 0;
       this.text(SPECS[petal.type].short, petal.x + cos * lr, petal.y + Math.sin(petal.angle) * lr + dy, {
         size: 10,
-        color: hot ? familyColor(petal.type) : COLORS.dim,
+        color: hot ? familyColor(petal.type) : fresh ? COLORS.mod : COLORS.dim,
         align,
         alpha: (t - 0.7) / 0.3,
       });
@@ -550,7 +744,9 @@ export class Renderer {
     ctx.clip();
     L.rows.forEach((row, i) => {
       if (row.y + row.h < L.body.y || row.y > L.body.y + L.body.h) return;
+      const focused = sel.focus === i;
       const hot =
+        focused ||
         (ui.hover?.kind === 'row' && ui.hover.index === i) ||
         (row.kind === 'param' && ui.sweep?.id === row.nodeId && ui.sweep.key === row.spec.key);
       if (row.kind === 'steps') {
@@ -558,10 +754,17 @@ export class Renderer {
         return;
       }
       if (hot || (row.kind === 'member' && row.open)) {
-        ctx.fillStyle = hot ? 'rgba(69,46,90,0.85)' : 'rgba(69,46,90,0.45)';
+        ctx.fillStyle = COLORS.faint;
+        ctx.globalAlpha = hot ? 0.85 : 0.45;
         ctx.fillRect(L.x + 1, row.y, L.w - 2, row.h);
+        ctx.globalAlpha = 1;
       }
       const mid = row.y + row.h / 2 - 1;
+      if (focused) {
+        // The keyboard is here.
+        ctx.fillStyle = COLORS.mod;
+        ctx.fillRect(L.x + 1, row.y + 4, 2, row.h - 8);
+      }
       if (row.kind === 'member') {
         const color = familyColor(row.type);
         drawGlyph(ctx, row.type, L.x + 22, mid + 1, color, 0.6);
@@ -573,8 +776,14 @@ export class Renderer {
         this.text(row.label, L.x + L.w / 2, mid + 1, { size: 11, color: hot ? COLORS.mod : COLORS.dim });
         return;
       }
+      if (row.kind === 'toggle') {
+        this.text(row.label, L.x + 12, mid + 1, { size: 10, color: hot ? COLORS.line : COLORS.dim, align: 'left' });
+        this.drawSwitch(L.x + L.w - 12 - 26, mid + 1, row.on);
+        return;
+      }
+      const free = nodeById(patch, row.nodeId)?.free === true;
       this.text(row.spec.key, L.x + 12, mid, { size: 11, color: COLORS.dim, align: 'left' });
-      this.text(formatParam(row.spec, row.value), L.x + L.w - 12, mid, { size: 12, color: COLORS.line, align: 'right' });
+      this.text(formatParam(row.spec, row.value, free), L.x + L.w - 12, mid, { size: 12, color: COLORS.line, align: 'right' });
       // A hairline shows where the value sits on its range.
       const tx = L.x + 12;
       const tw = L.w - 24;
@@ -595,6 +804,21 @@ export class Renderer {
     }
   }
 
+  /** A small on/off switch, 26 by 14, its left edge at x and centred on y. */
+  private drawSwitch(x: number, y: number, on: boolean): void {
+    const { ctx } = this;
+    roundRect(ctx, x, y - 7, 26, 14, 7);
+    ctx.fillStyle = COLORS.bg;
+    ctx.fill();
+    ctx.strokeStyle = on ? COLORS.mod : COLORS.faint;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(on ? x + 19 : x + 7, y, 4.5, 0, TAU);
+    ctx.fillStyle = on ? COLORS.mod : COLORS.dim;
+    ctx.fill();
+  }
+
   /** A melody: one column per step, its height the note. The step sounding now is lit. */
   private drawSteps(L: InspectorLayout, row: Extract<InspectorRow, { kind: 'steps' }>): void {
     const { ctx } = this;
@@ -612,8 +836,10 @@ export class Renderer {
       const y = g.y + g.h * (1 - row.steps[i] / MAX_DEGREE);
       const on = i === playing;
       // A stem down to the floor and a bar at the note.
-      ctx.fillStyle = on ? COLORS.mod : 'rgba(255,200,92,0.2)';
+      ctx.fillStyle = COLORS.mod;
+      ctx.globalAlpha = on ? 1 : 0.2;
       ctx.fillRect(x + 1, y, Math.max(1, g.cell - 2), g.y + g.h - y + 2);
+      ctx.globalAlpha = 1;
       ctx.fillStyle = on ? COLORS.line : COLORS.mod;
       ctx.fillRect(x + 1, y - 1.5, Math.max(1, g.cell - 2), 3);
     }
@@ -623,9 +849,10 @@ export class Renderer {
     const { ui } = this;
     if (ui.picker || ui.pickerOut || ui.ink || ui.wiring || ui.dragging || ui.inspector) return;
     let hint: string | null = null;
-    if (patch.nodes.length <= 1) hint = 'tap anywhere';
-    else if (patch.wires.length === 0) hint = "drag from a node's edge to another node";
-    else if (!this.engine.running) hint = 'tap anywhere to wake the sound';
+    // While the tour runs its card does the explaining; only the wake-up hint stays.
+    if (ui.hints && patch.nodes.length <= 1) hint = 'tap anywhere';
+    else if (ui.hints && patch.wires.length === 0) hint = "drag from a node's edge to another node";
+    else if (patch.wires.length > 0 && !this.engine.running) hint = 'tap anywhere to wake the sound';
     if (!hint) return;
     const alpha = 0.42 + 0.14 * Math.sin(now / 700);
     this.text(hint, 0, ui.view.h / 2 - 40, { size: 12, color: COLORS.line, alpha, spacing: 1 });

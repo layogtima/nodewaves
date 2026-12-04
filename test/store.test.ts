@@ -4,6 +4,10 @@ import {
   bloomLayout,
   entities,
   fitCamera,
+  foldInlets,
+  foldOutlets,
+  NODE_R,
+  PORT_R,
   inspectorLayout,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -19,7 +23,7 @@ import {
   wireGeoms,
 } from '../src/layout';
 import { PICKER_TYPES } from '../src/model';
-import { OUTPUT_ID } from '../src/model';
+import { createPatch, OUTPUT_ID, validatePatch } from '../src/model';
 import { Store } from '../src/store';
 
 function setup() {
@@ -164,6 +168,17 @@ describe('picker bloom', () => {
     for (const p of petals) {
       expect(Math.abs(p.x) + PETAL_R).toBeLessThan(view.w / 2);
       expect(Math.abs(p.y) + PETAL_R).toBeLessThan(view.h / 2);
+    }
+  });
+
+  it('draws a short list of petals closer in, still without overlap', () => {
+    for (const types of [['sine'], ['sine', 'triangle', 'saw', 'square']] as const) {
+      const { petals } = bloomLayout({ x: 0, y: 0 }, view, types);
+      expect(petals.map((p) => p.type)).toEqual(types);
+      for (const p of petals) expect(Math.hypot(p.x, p.y)).toBeLessThan(90);
+      for (let i = 1; i < petals.length; i++) {
+        expect(Math.hypot(petals[i].x - petals[i - 1].x, petals[i].y - petals[i - 1].y)).toBeGreaterThan(PETAL_R * 2);
+      }
     }
   });
 
@@ -315,5 +330,169 @@ describe('camera', () => {
     expect(cam.k).toBeLessThan(0.4);
     expect(allVisible(store.patch, cam, view)).toBe(true);
     expect(allVisible(store.patch, { x: 0, y: 0, k: 1 }, view)).toBe(false);
+  });
+});
+
+describe('quantize switch', () => {
+  it('frees a node, then settles it back on a note and a beat when switched on', () => {
+    const store = new Store();
+    const osc = store.addNode('sine', 0, 0);
+    expect(store.setQuantize(osc.id, false)).toBe(true);
+    store.setParam(osc.id, 'freq', 227.3);
+    expect(store.patch.nodes[1].free).toBe(true);
+    expect(store.setQuantize(osc.id, true)).toBe(true);
+    expect(store.patch.nodes[1].free).toBeUndefined();
+    expect(store.patch.nodes[1].params.freq).toBeCloseTo(220, 6);
+    store.undo();
+    expect(store.patch.nodes[1].params.freq).toBe(227.3);
+    expect(store.patch.nodes[1].free).toBe(true);
+  });
+
+  it('does nothing where there is nothing to quantize, or no change', () => {
+    const store = new Store();
+    const lp = store.addNode('lowpass', 0, 0);
+    const osc = store.addNode('saw', 0, 0);
+    expect(store.setQuantize(lp.id, false)).toBe(false);
+    expect(store.setQuantize(osc.id, true)).toBe(false);
+  });
+
+  it('shows as a switch under the settings it governs', () => {
+    const store = new Store();
+    const steps = store.addNode('steps', 0, 0);
+    const kinds = (id: string) => inspectorLayout(entities(store.patch).find((e) => e.id === id)!, { w: 1200, h: 800 }).rows.map((r) => r.kind);
+    expect(kinds(steps.id)).toEqual(['param', 'param', 'toggle', 'steps', 'action']);
+    const lp = store.addNode('lowpass', 0, 0);
+    expect(kinds(lp.id)).not.toContain('toggle');
+  });
+});
+
+describe('actions', () => {
+  it('reports deliberate changes, and nothing for undo or loading', () => {
+    const store = new Store();
+    const seen: string[] = [];
+    store.onAction((a) => seen.push(a.kind));
+    const a = store.addNode('sine', 0, 0);
+    const b = store.addNode('sine', 0, 100);
+    store.connect(a.id, b.id, 'freq');
+    store.connect(a.id, b.id, 'freq'); // duplicate: refused, not reported
+    store.setParam(a.id, 'freq', 330);
+    store.setParam(a.id, 'freq', 330); // no change
+    store.cutWires(['nothing']);
+    store.cutWires([store.patch.wires[0].id]);
+    store.groupNodes([a.id, b.id]);
+    store.undo();
+    store.deleteNode(a.id);
+    store.load(createPatch());
+    expect(seen).toEqual(['add', 'add', 'connect', 'param', 'cut', 'group', 'delete']);
+  });
+
+  it('load starts a fresh history', () => {
+    const store = new Store();
+    store.addNode('sine', 0, 0);
+    expect(store.canUndo).toBe(true);
+    store.load(createPatch());
+    expect(store.canUndo).toBe(false);
+    expect(store.undo()).toBe(false);
+    expect(store.patch.nodes).toHaveLength(1);
+  });
+});
+
+describe('folds inside folds', () => {
+  function three() {
+    const store = new Store();
+    const a = store.addNode('sine', -100, 0);
+    const b = store.addNode('saw', 100, 0);
+    const c = store.addNode('lowpass', 0, 200);
+    return { store, a, b, c };
+  }
+
+  it('folds a fold together with a node', () => {
+    const { store, a, b, c } = three();
+    const inner = store.groupNodes([a.id, b.id])!;
+    const outer = store.groupNodes([inner.id, c.id])!;
+    expect(store.patch.groups.find((g) => g.id === inner.id)?.group).toBe(outer.id);
+    const ents = entities(store.patch);
+    const fold = ents.find((e) => e.id === outer.id);
+    expect(ents.map((e) => e.id)).toEqual(['out', outer.id]);
+    expect(fold?.kind === 'group' && fold.count).toBe(3);
+    expect(fold?.kind === 'group' && fold.depth).toBe(2);
+  });
+
+  it('wires to anything inside attach to the outermost fold', () => {
+    const { store, a, b, c } = three();
+    store.connect(a.id, 'out', 'input');
+    const inner = store.groupNodes([a.id, b.id])!;
+    const outer = store.groupNodes([inner.id, c.id])!;
+    const g = wireGeom(store.patch, store.patch.wires[0])!;
+    const o = store.patch.groups.find((x) => x.id === outer.id)!;
+    expect(Math.hypot(g.a.x - o.x, g.a.y - o.y)).toBeCloseTo(NODE_R + 4, 0);
+  });
+
+  it('unfolds one level at a time, putting everything back where it was', () => {
+    const { store, a, b, c } = three();
+    const inner = store.groupNodes([a.id, b.id])!;
+    const outer = store.groupNodes([inner.id, c.id])!;
+    // The inner fold sits at (0, 0), so the outer one starts at (0, 100); moving it shifts everything.
+    store.moveEntity('group', outer.id, 500, 500);
+    const shift = { x: 500, y: 400 };
+    store.expandGroup(outer.id);
+    expect(entities(store.patch).map((e) => e.id).sort()).toEqual(['out', c.id, inner.id].sort());
+    store.expandGroup(inner.id);
+    const at = (id: string) => store.patch.nodes.find((n) => n.id === id)!;
+    expect(store.patch.groups).toHaveLength(0);
+    expect(at(a.id).x).toBeCloseTo(-100 + shift.x, 6);
+    expect(at(c.id).y).toBeCloseTo(200 + shift.y, 6);
+  });
+
+  it('deleting a fold deletes everything in it, at every depth', () => {
+    const { store, a, b, c } = three();
+    const inner = store.groupNodes([a.id, b.id])!;
+    const outer = store.groupNodes([inner.id, c.id])!;
+    store.deleteGroup(outer.id);
+    expect(store.patch.nodes.map((n) => n.id)).toEqual(['out']);
+    expect(store.patch.groups).toHaveLength(0);
+  });
+
+  it('survives saving and loading, and refuses loops', () => {
+    const { store, a, b, c } = three();
+    const inner = store.groupNodes([a.id, b.id])!;
+    store.groupNodes([inner.id, c.id]);
+    const again = validatePatch(JSON.parse(JSON.stringify(store.patch)));
+    expect(again.groups.find((g) => g.id === inner.id)?.group).toBeDefined();
+    const looped = JSON.parse(JSON.stringify(store.patch));
+    looped.groups[1].group = looped.groups[0].id; // outer inside inner, inner inside outer
+    const fixed = validatePatch(looped);
+    expect(fixed.groups.filter((g) => !g.group).length).toBeGreaterThan(0);
+  });
+});
+
+describe('wiring folds', () => {
+  it('offers every input inside a fold, clustered by node, without overlap', () => {
+    const store = new Store();
+    const a = store.addNode('sine', -60, 0);
+    const b = store.addNode('lowpass', 60, 0);
+    const n = store.addNode('noise', 0, 80);
+    const fold = store.groupNodes([a.id, b.id, n.id])!;
+    const ent = entities(store.patch).find((e) => e.id === fold.id)!;
+    if (ent.kind !== 'group') throw new Error('not a fold');
+    const { inlets, members } = foldInlets(ent.members, ent, { x: ent.x - 400, y: ent.y });
+    expect(inlets.map((i) => `${i.type}.${i.key}`)).toEqual(['sine.freq', 'sine.gain', 'lowpass.input', 'lowpass.freq', 'lowpass.Q', 'noise.gain']);
+    expect(members).toHaveLength(3);
+    for (let i = 1; i < inlets.length; i++) {
+      expect(Math.hypot(inlets[i].x - inlets[i - 1].x, inlets[i].y - inlets[i - 1].y)).toBeGreaterThan(PORT_R * 2);
+    }
+    // They face the incoming wire.
+    const mid = inlets[Math.floor(inlets.length / 2)];
+    expect(mid.x).toBeLessThan(ent.x);
+  });
+
+  it('offers what inside a fold can be wired out of', () => {
+    const store = new Store();
+    const a = store.addNode('sine', -60, 0);
+    const p = store.addNode('pulse', 60, 0);
+    const fold = store.groupNodes([a.id, p.id])!;
+    const ent = entities(store.patch).find((e) => e.id === fold.id)!;
+    if (ent.kind !== 'group') throw new Error('not a fold');
+    expect(foldOutlets(ent.members, ent).outlets.map((o) => o.type)).toEqual(['sine', 'pulse']);
   });
 });

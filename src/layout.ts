@@ -2,9 +2,13 @@
 // input layer to hit-test, so the two can never disagree.
 
 import {
+  foldDepth,
+  groupNodes,
   MAX_DEGREE,
   nodeById,
+  outermost,
   PICKER_TYPES,
+  quantizable,
   SPECS,
   type Group,
   type NodeType,
@@ -82,17 +86,38 @@ export const REACH = NODE_R + 78;
 
 export type Entity =
   | { kind: 'node'; id: string; x: number; y: number; node: PatchNode }
-  | { kind: 'group'; id: string; x: number; y: number; group: Group; count: number; members: PatchNode[] };
+  | {
+      kind: 'group';
+      id: string;
+      x: number;
+      y: number;
+      group: Group;
+      count: number;
+      /** Every node inside, at any depth. */
+      members: PatchNode[];
+      /** 1 for a plain fold, more when folds sit inside it. */
+      depth: number;
+    };
 
-/** Everything visible on the canvas: ungrouped nodes, then groups. */
+/** Everything visible on the canvas: unfolded nodes, then outermost folds. */
 export function entities(patch: Patch): Entity[] {
   const out: Entity[] = [];
   for (const node of patch.nodes) {
     if (!node.group) out.push({ kind: 'node', id: node.id, x: node.x, y: node.y, node });
   }
   for (const group of patch.groups) {
-    const members = patch.nodes.filter((n) => n.group === group.id);
-    out.push({ kind: 'group', id: group.id, x: group.x, y: group.y, group, count: members.length, members });
+    if (group.group) continue;
+    const members = groupNodes(patch, group.id);
+    out.push({
+      kind: 'group',
+      id: group.id,
+      x: group.x,
+      y: group.y,
+      group,
+      count: members.length,
+      members,
+      depth: foldDepth(patch, group.id),
+    });
   }
   return out;
 }
@@ -101,12 +126,10 @@ export function findEntity(patch: Patch, kind: 'node' | 'group', id: string): En
   return entities(patch).find((e) => e.kind === kind && e.id === id);
 }
 
-/** Where a node's wires attach: itself, or its group when collapsed. */
+/** Where a node's wires attach: itself, or the outermost fold around it. */
 export function anchor(patch: Patch, node: PatchNode): { id: string; x: number; y: number; grouped: boolean } {
-  if (node.group) {
-    const g = patch.groups.find((x) => x.id === node.group);
-    if (g) return { id: g.id, x: g.x, y: g.y, grouped: true };
-  }
+  const g = outermost(patch, node);
+  if (g) return { id: g.id, x: g.x, y: g.y, grouped: true };
   return { id: node.id, x: node.x, y: node.y, grouped: false };
 }
 
@@ -234,6 +257,84 @@ export function portFan(target: Pt, toward: Pt, ports: PortSpec[]): FanPort[] {
   });
 }
 
+/** One input port of one node inside a fold, as offered when a wire arrives at the fold. */
+export interface Inlet {
+  nodeId: string;
+  type: NodeType;
+  key: string;
+  role: Role;
+  x: number;
+  y: number;
+}
+
+/** Where a fold's member sits in its inlet fan: its glyph, outside its cluster of ports. */
+export interface InletMember {
+  nodeId: string;
+  type: NodeType;
+  x: number;
+  y: number;
+}
+
+const INLET_STEP = PORT_R * 2 + 5;
+const INLET_GAP = 18;
+
+/**
+ * Every input of every node inside a fold, fanned around it on the side facing
+ * the incoming wire. Ports are clustered by the node they belong to, with that
+ * node's glyph just outside its cluster, so a fold can be wired into without
+ * opening it. Bigger folds fan wider, then further out.
+ */
+export function foldInlets(members: PatchNode[], at: Pt, toward: Pt): { inlets: Inlet[]; members: InletMember[]; r: number } {
+  const open = members.filter((m) => SPECS[m.type].ports.length > 0);
+  const slots: { node: PatchNode; port: number; pos: number }[] = [];
+  let len = 0;
+  open.forEach((node, i) => {
+    if (i > 0) len += INLET_STEP + INLET_GAP;
+    SPECS[node.type].ports.forEach((_, p) => {
+      if (p > 0) len += INLET_STEP;
+      slots.push({ node, port: p, pos: len });
+    });
+  });
+  // Keep the fan within about two thirds of a turn; past that, push it outward.
+  const r = Math.max(FAN_R + 14, len / (Math.PI * 1.3));
+  const span = len / r;
+  const base = Math.atan2(toward.y - at.y, toward.x - at.x);
+  const angleAt = (pos: number): number => base - span / 2 + pos / r;
+  const inlets = slots.map(({ node, port, pos }) => {
+    const spec = SPECS[node.type].ports[port];
+    const a = angleAt(pos);
+    return { nodeId: node.id, type: node.type, key: spec.key, role: spec.role, x: at.x + Math.cos(a) * r, y: at.y + Math.sin(a) * r };
+  });
+  const placed = open.map((node) => {
+    const mine = slots.filter((s) => s.node === node);
+    const a = angleAt((mine[0].pos + mine[mine.length - 1].pos) / 2);
+    const gr = r + PORT_R + 16;
+    return { nodeId: node.id, type: node.type, x: at.x + Math.cos(a) * gr, y: at.y + Math.sin(a) * gr };
+  });
+  return { inlets, members: placed, r };
+}
+
+/** One node inside a fold that a wire can come out of. */
+export interface Outlet {
+  nodeId: string;
+  type: NodeType;
+  x: number;
+  y: number;
+}
+
+/** The nodes inside a fold that have an output, in a ring around it. Pulling a wire out through one picks it. */
+export function foldOutlets(members: PatchNode[], at: Pt): { outlets: Outlet[]; r: number } {
+  const out = members.filter((m) => SPECS[m.type].hasOutput);
+  const r = Math.max(RING_R + 26, (out.length * INLET_STEP) / (Math.PI * 2));
+  return {
+    r,
+    outlets: out.map((m, i) => {
+      const a = -Math.PI / 2 + (i * Math.PI * 2) / out.length;
+      return { nodeId: m.id, type: m.type, x: at.x + Math.cos(a) * r, y: at.y + Math.sin(a) * r };
+    }),
+  };
+}
+
 export const PETAL_R = 23;
 const BLOOM_R = 106;
 
@@ -256,13 +357,15 @@ export interface BloomLayout {
  * point that was tapped. Near a screen edge the ring slides inward so every
  * petal stays reachable; the node still lands on the tapped point.
  */
-export function bloomLayout(at: Pt, view: View): BloomLayout {
-  const cx = fitCentre(at.x, BLOOM_R + PETAL_R + 46, view.w);
-  const cy = fitCentre(at.y, BLOOM_R + PETAL_R + 24, view.h);
-  const n = PICKER_TYPES.length;
-  const petals = PICKER_TYPES.map((type, i) => {
+export function bloomLayout(at: Pt, view: View, types: readonly NodeType[] = PICKER_TYPES): BloomLayout {
+  const n = types.length;
+  // A few petals sit closer in; a full ring needs the room.
+  const r = n <= 1 ? 64 : n <= 4 ? 76 : n <= 8 ? 90 : BLOOM_R;
+  const cx = fitCentre(at.x, r + PETAL_R + 46, view.w);
+  const cy = fitCentre(at.y, r + PETAL_R + 24, view.h);
+  const petals = types.map((type, i) => {
     const angle = -Math.PI / 2 + (i * Math.PI * 2) / n;
-    return { type, angle, x: cx + Math.cos(angle) * BLOOM_R, y: cy + Math.sin(angle) * BLOOM_R };
+    return { type, angle, x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r };
   });
   return { cx, cy, petals };
 }
@@ -280,6 +383,8 @@ export type InspectorRow =
   | { kind: 'param'; y: number; h: number; nodeId: string; spec: ParamSpec; value: number }
   | { kind: 'steps'; y: number; h: number; nodeId: string; steps: number[]; length: number; rate: number }
   | { kind: 'action'; y: number; h: number; action: 'shuffle'; nodeId: string; label: string }
+  /** Quantize on or off for a node with pitch or rate. */
+  | { kind: 'toggle'; y: number; h: number; nodeId: string; label: string; on: boolean }
   /** One member of a group. Tapping it folds its controls open or shut. */
   | { kind: 'member'; y: number; h: number; nodeId: string; type: NodeType; label: string; open: boolean };
 
@@ -313,6 +418,7 @@ const HEAD_H = 30;
 const ROW_H = 32;
 const MEMBER_H = 28;
 const STEPS_H = 84;
+const TOGGLE_H = 28;
 const PAD_X = 12;
 
 /** The rows one node contributes: its parameters, and its melody if it has one. */
@@ -325,6 +431,7 @@ function nodeRows(node: PatchNode): InspectorRow[] {
     spec,
     value: node.params[spec.key] ?? spec.def,
   }));
+  if (quantizable(node.type)) rows.push({ kind: 'toggle', y: 0, h: TOGGLE_H, nodeId: node.id, label: 'quantize', on: !node.free });
   if (node.steps) {
     rows.push(
       {

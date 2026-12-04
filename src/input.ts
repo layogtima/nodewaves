@@ -1,7 +1,10 @@
 import type { AudioEngine } from './audio';
 import { classifyStroke, pathLength, type Pt, type Segment, type Target } from './gestures';
 import {
+  anchor,
   bloomLayout,
+  foldInlets,
+  foldOutlets,
   CORE_R,
   entities,
   findEntity,
@@ -10,6 +13,7 @@ import {
   inspectorLayout,
   NODE_R,
   PETAL_R,
+  PORT_R,
   petalAt,
   portFan,
   REACH,
@@ -23,8 +27,9 @@ import {
   type Entity,
   type InspectorLayout,
 } from './layout';
-import { nodeById, snapParam, SPECS, sweepValue } from './model';
+import { nodeById, nudgeValue, PICKER_TYPES, snapParam, SPECS, sweepValue, type NodeType, type PatchNode } from './model';
 import type { Store } from './store';
+import type { Feature } from './tour';
 import { closePicker, type UI } from './ui';
 
 /** What the active pointer is in the middle of doing. Screen points are px from the window centre. */
@@ -48,6 +53,8 @@ export interface InputHandle {
   deleteSelected(): boolean;
   /** Frames the whole patch. */
   fit(): void;
+  /** Glides the board for held keys. Call every frame with seconds elapsed. */
+  tick(dt: number): void;
 }
 
 export function installInput(
@@ -55,11 +62,33 @@ export function installInput(
   store: Store,
   engine: AudioEngine,
   ui: UI,
-  opts: { trash: HTMLElement },
+  opts: {
+    trash: HTMLElement;
+    /** Whether the tour has handed this out yet. */
+    can: (feature: Feature) => boolean;
+    /** Called before acting on a press or key, so open panels can close first. Return true to swallow it. */
+    intercept?: () => boolean;
+    /** Keyboard shortcuts that reach outside the canvas. */
+    keys?: {
+      /** While a modal is open the canvas ignores the keyboard. */
+      modalOpen(): boolean;
+      openSettings(showKeys: boolean): void;
+      openPatches(): void;
+      save(): void;
+      toggleMute(): void;
+    };
+  },
 ): InputHandle {
+  const { can } = opts;
+  const pickerTypes = (): NodeType[] => PICKER_TYPES.filter((t) => can(t));
+  const openPicker = (at: Pt, now: number): void => {
+    ui.picker = { ...toWorld(ui.cam, at), t0: now, types: pickerTypes() };
+  };
   let active: number | null = null;
   let action: Action = { k: 'idle' };
   let spaceHeld = false;
+  /** Where the mouse last was over the canvas (screen space), for keyboard actions that need a place. */
+  let lastPointer: Pt | null = null;
   /** Fingers currently down, for two-finger pan and pinch. */
   const touches = new Map<number, Pt>();
   let pinch: { dist: number; world: Pt; k: number } | null = null;
@@ -86,7 +115,9 @@ export function installInput(
       }
     }
     if (!best) return null;
-    const wires = best.kind === 'node' && SPECS[best.node.type].hasOutput;
+    // A fold has a rim to pull wires from if anything inside it has an output.
+    const wires =
+      best.kind === 'node' ? SPECS[best.node.type].hasOutput : best.members.some((m) => SPECS[m.type].hasOutput);
     return {
       ent: best,
       zone: wires && bestD > CORE_R ? 'ring' : 'core',
@@ -104,7 +135,7 @@ export function installInput(
     return sel && ent ? inspectorLayout(ent, ui.view, toScreen(ui.cam, ent), ui.cam.k, sel) : null;
   };
 
-  const bloom = () => (ui.picker ? bloomLayout(toScreen(ui.cam, ui.picker), ui.view) : null);
+  const bloom = () => (ui.picker ? bloomLayout(toScreen(ui.cam, ui.picker), ui.view, ui.picker.types) : null);
 
   const updateHover = (sp: Pt): void => {
     ui.hover = null;
@@ -136,7 +167,11 @@ export function installInput(
     canvas.style.cursor = cursor;
   };
 
-  /** While pulling a wire: find the node and port the pointer is closest to. */
+  /**
+   * While pulling a wire: find the node and port the pointer is closest to.
+   * Out of a fold, the pointer first passes through the member to pull from;
+   * into a fold, the ports of everything inside fan out to choose from.
+   */
   const updateWire = (p: Pt): void => {
     const w = ui.wiring;
     if (!w) return;
@@ -144,25 +179,61 @@ export function installInput(
     w.y = p.y;
     w.target = null;
     w.port = null;
+    w.into = null;
+
+    if (w.outOf && !w.outOf.locked) {
+      const fold = findEntity(store.patch, 'group', w.outOf.group);
+      if (fold?.kind === 'group') {
+        const { outlets, r } = foldOutlets(fold.members, fold);
+        if (Math.hypot(p.x - fold.x, p.y - fold.y) < r + PORT_R + 6) {
+          let best = Infinity;
+          for (const o of outlets) {
+            const d = Math.hypot(p.x - o.x, p.y - o.y);
+            if (d < best) {
+              best = d;
+              w.from = o.nodeId;
+            }
+          }
+          return;
+        }
+      }
+      w.outOf.locked = true;
+    }
+
     const from = nodeById(store.patch, w.from);
     if (!from) return;
-    let bestD = REACH;
+    const source = anchor(store.patch, from);
+    let best: Entity | null = null;
+    let bestD = Infinity;
     for (const ent of entities(store.patch)) {
-      if (ent.kind !== 'node' || ent.id === w.from) continue;
+      if (ent.id === source.id) continue;
       const d = Math.hypot(p.x - ent.x, p.y - ent.y);
-      if (d < bestD) {
+      const reach = ent.kind === 'node' ? REACH : Math.max(REACH, foldInlets(ent.members, ent, source).r + PORT_R + 24);
+      if (d < reach && d < bestD) {
         bestD = d;
-        w.target = ent.id;
+        best = ent;
       }
     }
-    const target = w.target ? nodeById(store.patch, w.target) : undefined;
-    if (!target) return;
+    if (!best) return;
     let portD = Infinity;
-    for (const port of portFan(target, from, SPECS[target.type].ports)) {
-      const d = Math.hypot(p.x - port.x, p.y - port.y);
+    if (best.kind === 'node') {
+      w.target = best.id;
+      for (const port of portFan(best, source, SPECS[best.node.type].ports)) {
+        const d = Math.hypot(p.x - port.x, p.y - port.y);
+        if (d < portD) {
+          portD = d;
+          w.port = port.key;
+        }
+      }
+      return;
+    }
+    w.into = best.id;
+    for (const inlet of foldInlets(best.members, best, source).inlets) {
+      const d = Math.hypot(p.x - inlet.x, p.y - inlet.y);
       if (d < portD) {
         portD = d;
-        w.port = port.key;
+        w.target = inlet.nodeId;
+        w.port = inlet.key;
       }
     }
   };
@@ -192,6 +263,21 @@ export function installInput(
     if (changed) engine.setSteps(id, row.steps);
   };
 
+  /** The chosen petal becomes the node and glides to where the picker opened; the rest fade. */
+  const place = (type: NodeType): void => {
+    const at = ui.picker;
+    const petal = bloom()?.petals.find((p) => p.type === type);
+    if (!at || !petal) return;
+    closePicker(ui, type);
+    const node = store.addNode(type, at.x, at.y);
+    ui.settle = {
+      id: node.id,
+      ...toWorld(ui.cam, petal),
+      scale: PETAL_R / (NODE_R * ui.cam.k),
+      t0: performance.now(),
+    };
+  };
+
   const deleteEntity = (kind: 'node' | 'group', id: string): boolean =>
     kind === 'node' ? store.deleteNode(id) : store.deleteGroup(id);
 
@@ -216,7 +302,7 @@ export function installInput(
     if (pathLength(pts) < 6) {
       // A tap on empty canvas: dismiss what is open, otherwise bloom the picker here.
       if (ui.inspector) ui.inspector = null;
-      else ui.picker = { ...toWorld(cam, { x: pts[0], y: pts[1] }), t0: now };
+      else openPicker({ x: pts[0], y: pts[1] }, now);
       return;
     }
     // Gestures are judged as drawn, in screen space, so they work at any zoom.
@@ -224,16 +310,22 @@ export function installInput(
     const targets: Target[] = entities(patch).map((e) => ({
       id: e.id,
       ...toScreen(cam, e),
-      groupable: e.kind === 'node' && e.node.type !== 'output',
+      // Folds can be folded too.
+      groupable: !(e.kind === 'node' && e.node.type === 'output'),
     }));
     const geoms = wireGeoms(patch);
     const segments: Segment[] = [];
     for (const [id, g] of geoms) segments.push({ id, a: toScreen(cam, g.a), b: toScreen(cam, g.b) });
 
     const gesture = classifyStroke(pts, targets, segments);
+    // Gestures the tour has not reached yet just fade, like a stray stroke.
+    if ((gesture.kind === 'group' && !can('group')) || (gesture.kind === 'cut' && !can('cut'))) {
+      ui.fades.push({ pts, t0: now });
+      return;
+    }
     switch (gesture.kind) {
       case 'spawn':
-        ui.picker = { ...toWorld(cam, gesture), t0: now };
+        openPicker(gesture, now);
         ui.inspector = null;
         break;
       case 'group':
@@ -267,6 +359,7 @@ export function installInput(
       if (touches.size > 2) return;
     }
     if (active !== null || (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1)) return;
+    if (opts.intercept?.()) return;
     active = e.pointerId;
     canvas.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -283,19 +376,9 @@ export function installInput(
 
     const petals = bloom();
     if (petals && ui.picker) {
-      // The chosen petal becomes the node and glides to the tapped point; the rest fade.
-      const at = ui.picker;
       const petal = petalAt(sp, petals);
-      closePicker(ui, petal?.type ?? null);
-      if (petal) {
-        const node = store.addNode(petal.type, at.x, at.y);
-        ui.settle = {
-          id: node.id,
-          ...toWorld(ui.cam, petal),
-          scale: PETAL_R / (NODE_R * ui.cam.k),
-          t0: performance.now(),
-        };
-      }
+      if (petal) place(petal.type);
+      else closePicker(ui, null);
       action = { k: 'swallow' };
       return;
     }
@@ -318,6 +401,8 @@ export function installInput(
         paint(sp);
       } else if (row?.kind === 'action') {
         store.shuffleSteps(row.nodeId);
+      } else if (row?.kind === 'toggle') {
+        store.setQuantize(row.nodeId, !row.on);
       } else if (row?.kind === 'member') {
         action = { k: 'member', nodeId: row.nodeId, y0: sp.y, scroll0: ui.inspector.scroll, moved: false };
       }
@@ -346,6 +431,7 @@ export function installInput(
         return;
       }
     }
+    if (e.pointerType !== 'touch') lastPointer = sp;
     if (active !== e.pointerId) {
       if (active === null && e.pointerType !== 'touch') updateHover(sp);
       return;
@@ -358,7 +444,22 @@ export function installInput(
         const { ent, zone, world } = action;
         if (zone === 'ring') {
           ui.inspector = null;
-          ui.wiring = { from: ent.id, x: p.x, y: p.y, target: null, port: null };
+          if (ent.kind === 'node') {
+            ui.wiring = { from: ent.id, x: p.x, y: p.y, target: null, port: null, outOf: null, into: null };
+          } else {
+            // Out of a fold: the member to pull from is chosen on the way out, unless there is only one.
+            const { outlets } = foldOutlets(ent.members, ent);
+            if (!outlets.length) break;
+            ui.wiring = {
+              from: outlets[0].nodeId,
+              x: p.x,
+              y: p.y,
+              target: null,
+              port: null,
+              outOf: { group: ent.id, locked: outlets.length === 1 },
+              into: null,
+            };
+          }
           action = { k: 'wire' };
           updateWire(p);
         } else {
@@ -372,7 +473,7 @@ export function installInput(
       }
       case 'move':
         store.moveEntity(action.kind, action.id, p.x - action.ox, p.y - action.oy);
-        if (ui.dragging) ui.dragging.overTrash = nearTrash(e);
+        if (ui.dragging) ui.dragging.overTrash = can('trash') && nearTrash(e);
         break;
       case 'wire':
         updateWire(p);
@@ -391,9 +492,9 @@ export function installInput(
           action.started = true;
         }
         // The drag moves a continuous value; what is stored settles on notes and
-        // beat rates unless Shift is held.
+        // beat rates unless quantize is off for this node or Shift is held.
         action.raw = sweepValue(spec, action.raw, d, e.shiftKey);
-        const v = store.setParam(node.id, key, snapParam(spec, action.raw, e.shiftKey));
+        const v = store.setParam(node.id, key, snapParam(spec, action.raw, e.shiftKey || node.free === true));
         if (v !== null) engine.setParam(node.id, key, v);
         break;
       }
@@ -442,7 +543,7 @@ export function installInput(
         if (cancelled) break;
         // A tap: toggle the inspector for this entity.
         const same = ui.inspector?.id === done.ent.id;
-        ui.inspector = same ? null : { kind: done.ent.kind, id: done.ent.id, open: null, scroll: 0 };
+        ui.inspector = same ? null : { kind: done.ent.kind, id: done.ent.id, open: null, scroll: 0, focus: null };
         break;
       }
       case 'move': {
@@ -512,6 +613,7 @@ export function installInput(
   canvas.addEventListener('pointerup', (e) => up(e));
   canvas.addEventListener('pointercancel', (e) => up(e, true));
   canvas.addEventListener('pointerleave', () => {
+    lastPointer = null;
     if (active === null) ui.hover = null;
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -540,7 +642,7 @@ export function installInput(
 
   const deleteSelected = (): boolean => {
     const sel = ui.inspector;
-    if (!sel) return false;
+    if (!sel || !can('trash')) return false;
     const ok = deleteEntity(sel.kind, sel.id);
     if (ok) ui.inspector = null;
     return ok;
@@ -550,40 +652,236 @@ export function installInput(
     ui.cam = fitCamera(store.patch, ui.view);
   };
 
+  // --- keyboard ------------------------------------------------------------
+  //
+  // WASD (or arrows, when nothing is selected) glides the board; Q and E zoom.
+  // N adds a node where the mouse is; in the picker, arrows choose and Enter
+  // places. Tab walks through nodes; with one selected, up and down pick a
+  // control, left and right change it, Enter flips switches. Alt+arrows
+  // nudge the selected node. Shift is faster on the board and finer on values.
+
+  /** Keys held down right now, for gliding and zooming. */
+  const held = new Set<string>();
+  let shiftHeld = false;
+  let vel = { x: 0, y: 0 };
+  const PAN_SPEED = 640; // px/s
+  const ZOOM_SPEED = 1.3; // e-folds/s
+
+  const typing = (t: EventTarget | null): boolean =>
+    t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
+
+  /** Where a keyboard action should happen: under the mouse if it is over the canvas, else the middle. */
+  const aim = (): Pt => lastPointer ?? { x: 0, y: 0 };
+
+  const selectEntity = (ent: Entity): void => {
+    closePicker(ui);
+    ui.inspector = { kind: ent.kind, id: ent.id, open: null, scroll: 0, focus: null };
+    // Bring it into view if it is off screen.
+    const at = toScreen(ui.cam, ent);
+    const margin = NODE_R * ui.cam.k + 40;
+    if (Math.abs(at.x) > ui.view.w / 2 - margin || Math.abs(at.y) > ui.view.h / 2 - margin) {
+      ui.cam = { ...ui.cam, x: -ent.x * ui.cam.k, y: -ent.y * ui.cam.k };
+    }
+  };
+
+  /** Tab order: reading order, top to bottom in bands, then left to right. */
+  const cycle = (dir: 1 | -1): void => {
+    const all = entities(store.patch).sort((a, b) => Math.round(a.y / 120) - Math.round(b.y / 120) || a.x - b.x);
+    if (!all.length) return;
+    const i = all.findIndex((e) => e.id === ui.inspector?.id);
+    const next = i < 0 ? (dir > 0 ? 0 : all.length - 1) : (i + dir + all.length) % all.length;
+    selectEntity(all[next]);
+  };
+
+  /** Rows the keyboard can land on. */
+  const focusable = (r: InspectorLayout['rows'][number]): boolean => r.kind !== 'steps';
+
+  const moveFocus = (dir: 1 | -1): void => {
+    const sel = ui.inspector;
+    const L = inspector();
+    if (!sel || !L) return;
+    const idx = L.rows.map((r, i) => (focusable(r) ? i : -1)).filter((i) => i >= 0);
+    if (!idx.length) return;
+    const at = sel.focus === null ? -1 : idx.indexOf(sel.focus);
+    sel.focus = at < 0 ? (dir > 0 ? idx[0] : idx[idx.length - 1]) : idx[Math.min(idx.length - 1, Math.max(0, at + dir))];
+    // Keep the focused row in view.
+    const row = inspector()?.rows[sel.focus];
+    if (row && L) {
+      if (row.y < L.body.y) sel.scroll -= L.body.y - row.y;
+      else if (row.y + row.h > L.body.y + L.body.h) sel.scroll += row.y + row.h - (L.body.y + L.body.h);
+      sel.scroll = Math.min(Math.max(0, sel.scroll), L.maxScroll);
+    }
+  };
+
+  const focusedRow = (): InspectorLayout['rows'][number] | null => {
+    const f = ui.inspector?.focus;
+    return f === null || f === undefined ? null : (inspector()?.rows[f] ?? null);
+  };
+
+  const adjustFocused = (dir: 1 | -1, fine: boolean): void => {
+    const row = focusedRow();
+    if (row?.kind === 'toggle') {
+      store.setQuantize(row.nodeId, dir > 0);
+      return;
+    }
+    if (row?.kind !== 'param') return;
+    const node = nodeById(store.patch, row.nodeId);
+    if (!node) return;
+    const v = store.setParam(node.id, row.spec.key, nudgeValue(row.spec, row.value, dir, fine, node.free === true));
+    if (v !== null) {
+      engine.setParam(node.id, row.spec.key, v);
+      ui.sweep = { id: node.id, key: row.spec.key };
+    }
+  };
+
+  const activateFocused = (): void => {
+    const row = focusedRow();
+    if (!row || !ui.inspector) return;
+    if (row.kind === 'toggle') store.setQuantize(row.nodeId, !row.on);
+    else if (row.kind === 'action') store.shuffleSteps(row.nodeId);
+    else if (row.kind === 'member') toggleMember(row.nodeId);
+  };
+
+  /** Moves the selected node or group a little. */
+  const nudge = (dx: number, dy: number): void => {
+    const ent = selectedEntity();
+    if (!ent) return;
+    store.begin();
+    store.moveEntity(ent.kind, ent.id, ent.x + dx, ent.y + dy);
+    store.end();
+  };
+
+  let clipboard: PatchNode | null = null;
+  const copySelected = (): boolean => {
+    const ent = selectedEntity();
+    if (ent?.kind !== 'node' || ent.node.type === 'output') return false;
+    clipboard = structuredClone(ent.node);
+    return true;
+  };
+  const pasteAt = (p: Pt): void => {
+    if (!clipboard || !can(clipboard.type)) return;
+    const node = store.addCopy(clipboard, p.x, p.y);
+    const ent = node && entities(store.patch).find((e) => e.id === node.id);
+    if (ent) selectEntity(ent);
+  };
+
+  /** Cycles the highlighted petal while the picker is open. */
+  const cyclePetal = (dir: 1 | -1): void => {
+    const petals = bloom()?.petals;
+    if (!petals?.length) return;
+    const i = ui.hover?.kind === 'tile' ? petals.findIndex((p) => ui.hover?.kind === 'tile' && p.type === ui.hover.type) : -1;
+    const next = i < 0 ? (dir > 0 ? 0 : petals.length - 1) : (i + dir + petals.length) % petals.length;
+    ui.hover = { kind: 'tile', type: petals[next].type };
+  };
+
   window.addEventListener('keydown', (e) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    const t = e.target;
+    if (typing(t) || opts.keys?.modalOpen()) return;
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
-    if (mod && key === 'z') {
-      e.preventDefault();
-      if (e.shiftKey) store.redo();
-      else store.undo();
-    } else if (mod && key === 'y') {
-      e.preventDefault();
-      store.redo();
-    } else if (mod || e.altKey) {
+    shiftHeld = e.shiftKey;
+    // Space and Enter press a focused button; leave them to it.
+    if (t instanceof HTMLButtonElement && (key === ' ' || key === 'enter')) return;
+    if (key === 'escape' && opts.intercept?.()) return;
+
+    if (mod) {
+      let handled = true;
+      if (key === 'z') {
+        if (e.shiftKey) store.redo();
+        else store.undo();
+      } else if (key === 'y') store.redo();
+      else if (key === 'd') {
+        if (copySelected() && clipboard) pasteAt({ x: clipboard.x + 48, y: clipboard.y + 48 });
+      } else if (key === 'c') handled = copySelected();
+      else if (key === 'v') {
+        handled = clipboard !== null;
+        pasteAt(lastPointer ? toWorld(ui.cam, lastPointer) : toWorld(ui.cam, { x: 40, y: 40 }));
+      } else if (key === 's') opts.keys?.save();
+      else if (key === 'o') opts.keys?.openPatches();
+      else if (key === ',') opts.keys?.openSettings(false);
+      else handled = false;
+      if (handled) e.preventDefault();
       return;
-    } else if (key === ' ') {
+    }
+    if (e.altKey) {
+      const step = e.shiftKey ? 64 : 16;
+      const d = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, -step], arrowdown: [0, step] }[key];
+      if (d) {
+        e.preventDefault();
+        nudge(d[0], d[1]);
+      }
+      return;
+    }
+
+    // The picker takes arrows, Tab, Enter, Space and digits while it is open.
+    if (ui.picker) {
+      const petals = bloom()?.petals ?? [];
+      if (key === 'arrowright' || key === 'arrowdown' || (key === 'tab' && !e.shiftKey)) cyclePetal(1);
+      else if (key === 'arrowleft' || key === 'arrowup' || key === 'tab') cyclePetal(-1);
+      else if (key === 'enter' || key === ' ') {
+        const type = ui.hover?.kind === 'tile' ? ui.hover.type : petals[0]?.type;
+        if (type) place(type);
+      } else if (/^[1-9]$/.test(key) && petals[Number(key) - 1]) place(petals[Number(key) - 1].type);
+      else if (key === '0' && petals[9]) place(petals[9].type);
+      else if (key === 'escape') closePicker(ui);
+      else if (!['w', 'a', 's', 'd', 'q', 'e', 'shift'].includes(key)) return;
+      if (!['w', 'a', 's', 'd', 'q', 'e', 'shift'].includes(key)) {
+        e.preventDefault();
+        return;
+      }
+    }
+
+    const sel = ui.inspector;
+    if (sel && ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'enter'].includes(key)) {
+      e.preventDefault();
+      if (key === 'arrowup') moveFocus(-1);
+      else if (key === 'arrowdown') moveFocus(1);
+      else if (key === 'enter') activateFocused();
+      else adjustFocused(key === 'arrowright' ? 1 : -1, e.shiftKey);
+      return;
+    }
+
+    if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) {
+      e.preventDefault();
+      held.add(key);
+      return;
+    }
+
+    if (key === ' ') {
       // Hold Space and drag to pan, for mice without a scroll surface.
       e.preventDefault();
       if (!spaceHeld) {
         spaceHeld = true;
         if (active === null) canvas.style.cursor = 'grab';
       }
+    } else if (key === 'tab') {
+      e.preventDefault();
+      cycle(e.shiftKey ? -1 : 1);
+    } else if (key === 'n' || key === 'enter') {
+      ui.inspector = null;
+      openPicker(aim(), performance.now());
     } else if (key === 'f' || key === '0') {
       fit();
     } else if (key === '=' || key === '+') {
-      ui.cam = zoomAt(ui.cam, { x: 0, y: 0 }, 1.25);
-    } else if (key === '-') {
-      ui.cam = zoomAt(ui.cam, { x: 0, y: 0 }, 0.8);
+      ui.cam = zoomAt(ui.cam, aim(), 1.25);
+    } else if (key === '-' || key === '_') {
+      ui.cam = zoomAt(ui.cam, aim(), 0.8);
+    } else if (key === 'm') {
+      opts.keys?.toggleMute();
+    } else if (key === '?' || key === '/') {
+      opts.keys?.openSettings(true);
     } else if (key === 'escape') {
       closePicker(ui);
       ui.inspector = null;
-    } else if (key === 'backspace' || key === 'delete') {
+    } else if (key === 'backspace' || key === 'delete' || key === 'x') {
       if (deleteSelected()) e.preventDefault();
     }
   });
   window.addEventListener('keyup', (e) => {
+    const key = e.key.toLowerCase();
+    shiftHeld = e.shiftKey;
+    held.delete(key);
+    if (key === 'arrowleft' || key === 'arrowright') ui.sweep = null;
     if (e.key === ' ') {
       spaceHeld = false;
       if (active === null) canvas.style.cursor = 'crosshair';
@@ -591,7 +889,28 @@ export function installInput(
   });
   window.addEventListener('blur', () => {
     spaceHeld = false;
+    held.clear();
   });
 
-  return { deleteSelected, fit };
+  /** Glides the board while movement keys are held. Call once per frame with seconds elapsed. */
+  const tick = (dt: number): void => {
+    dt = Math.min(dt, 0.05);
+    const on = (...keys: string[]): number => (keys.some((k) => held.has(k)) ? 1 : 0);
+    // Arrows only move the board when no inspector has claimed them.
+    const arrows = !ui.inspector;
+    const dx = on('a', ...(arrows ? ['arrowleft'] : [])) - on('d', ...(arrows ? ['arrowright'] : []));
+    const dy = on('w', ...(arrows ? ['arrowup'] : [])) - on('s', ...(arrows ? ['arrowdown'] : []));
+    const len = Math.hypot(dx, dy) || 1;
+    const speed = PAN_SPEED * (shiftHeld ? 2.5 : 1);
+    const target = { x: (dx / len) * speed, y: (dy / len) * speed };
+    // Ease in and out so the board glides rather than jerks.
+    const ease = Math.min(1, dt * 14);
+    vel = { x: vel.x + (target.x - vel.x) * ease, y: vel.y + (target.y - vel.y) * ease };
+    if (Math.abs(vel.x) < 0.5 && Math.abs(vel.y) < 0.5 && !dx && !dy) vel = { x: 0, y: 0 };
+    else ui.cam = { ...ui.cam, x: ui.cam.x + vel.x * dt, y: ui.cam.y + vel.y * dt };
+    const dz = on('e') - on('q');
+    if (dz) ui.cam = zoomAt(ui.cam, aim(), Math.exp(dz * ZOOM_SPEED * dt * (shiftHeld ? 2 : 1)));
+  };
+
+  return { deleteSelected, fit, tick };
 }
