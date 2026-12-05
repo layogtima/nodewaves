@@ -1,12 +1,15 @@
-import { degreeOffset, SPECS, type NodeType, type Patch, type PatchNode } from './model';
+import { DEFAULT_SCALE, degreeOffset, scaleOf, SPECS, type NodeType, type Patch, type PatchNode, type ScaleId } from './model';
 
-type Setter = (value: number, time: number) => void;
+const stepsKey = (steps: number[], scale: ScaleId): string => `${scale}:${steps.join()}`;
 
-interface Voice {
+export type Setter = (value: number, time: number) => void;
+
+export interface Voice {
   type: NodeType;
   /** What downstream wires connect from; null for the output node. */
   out: AudioNode | null;
-  analyser: AnalyserNode;
+  /** For drawing the node's wires; null where nothing draws (offline renders). */
+  analyser: AnalyserNode | null;
   /** Wire destinations by port key. */
   ports: Record<string, AudioNode | AudioParam>;
   /** How to apply each sweepable parameter. */
@@ -19,8 +22,12 @@ interface Voice {
   vca?: AudioParam;
   vcaOpen: boolean;
   /** Steps nodes only: replaces the melody. */
-  setSteps?: (steps: number[]) => void;
+  setSteps?: (steps: number[], scale: ScaleId) => void;
+  /** The melody and scale last sent, to spot changes. */
   stepsKey?: string;
+  /** Contour nodes only: replaces the shape. */
+  setCurve?: (curve: number[]) => void;
+  curveKey?: string;
   buf: Float32Array<ArrayBuffer>;
   peak: number;
   stamp: number;
@@ -77,12 +84,13 @@ const GUARD_SLAM_S = 15;
  * A repeating decay envelope, 0..1. Beats are counted from time zero of the
  * audio clock, so every pulse node shares one grid and related rates lock.
  */
-const WORKLETS = `
+export const WORKLETS = `
 class NwPulse extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
       { name: 'rate', defaultValue: 2, minValue: 0.01, maxValue: 64, automationRate: 'k-rate' },
       { name: 'decay', defaultValue: 0.25, minValue: 0.001, maxValue: 10, automationRate: 'k-rate' },
+      { name: 'shift', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
     ];
   }
   constructor() {
@@ -96,10 +104,12 @@ class NwPulse extends AudioWorkletProcessor {
     const out = outputs[0][0];
     if (!out) return true;
     const rate = params.rate[0];
+    const shift = params.shift[0];
     const fall = Math.exp(-1 / (Math.max(0.001, params.decay[0]) * sampleRate));
     const attackLen = Math.max(1, Math.round(0.003 * sampleRate));
     for (let i = 0; i < out.length; i++) {
-      const beat = Math.floor(((currentFrame + i) / sampleRate) * rate);
+      // Hits land \`shift\` of a period after each beat of the shared clock.
+      const beat = Math.floor(((currentFrame + i) / sampleRate) * rate - shift);
       if (beat !== this.beat) {
         this.beat = beat;
         this.attack = attackLen;
@@ -123,9 +133,10 @@ class NwSteps extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [{ name: 'rate', defaultValue: 2, minValue: 0.01, maxValue: 64, automationRate: 'k-rate' }];
   }
-  constructor() {
+  constructor(options) {
     super();
-    this.values = [0];
+    const given = options && options.processorOptions && options.processorOptions.values;
+    this.values = given && given.length ? given : [0];
     this.port.onmessage = (e) => {
       if (e.data.length) this.values = e.data;
     };
@@ -265,6 +276,65 @@ class NwGuard extends AudioWorkletProcessor {
   }
 }
 registerProcessor('nw-guard', NwGuard);
+
+// The recorder's tap: what the patch makes, cleaned the same way the guard
+// cleans it for the speakers (rumble out, peaks held under full scale), handed
+// over in chunks while armed. Independent of the listener's volume and mute.
+class NwRecord extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    const w = (2 * Math.PI * 20) / sampleRate;
+    const cs = Math.cos(w);
+    const al = Math.sin(w) / (2 * Math.SQRT1_2);
+    const a0 = 1 + al;
+    this.b0 = (1 + cs) / 2 / a0;
+    this.b1 = -(1 + cs) / a0;
+    this.b2 = this.b0;
+    this.a1 = (-2 * cs) / a0;
+    this.a2 = (1 - al) / a0;
+    this.x1 = this.x2 = this.y1 = this.y2 = 0;
+    this.armed = false;
+    this.buf = new Float32Array(4096);
+    this.n = 0;
+    this.port.onmessage = (e) => {
+      const m = e.data || {};
+      if (m.type !== 'arm') return;
+      if (m.on && !this.armed) {
+        this.x1 = this.x2 = this.y1 = this.y2 = 0;
+        this.n = 0;
+      }
+      if (!m.on && this.armed) {
+        this.flush();
+        this.port.postMessage({ type: 'end' });
+      }
+      this.armed = !!m.on;
+    };
+  }
+  flush() {
+    if (!this.n) return;
+    const chunk = this.buf.slice(0, this.n);
+    this.port.postMessage({ type: 'chunk', data: chunk }, [chunk.buffer]);
+    this.n = 0;
+  }
+  process(inputs) {
+    if (!this.armed) return true;
+    const inp = inputs[0] && inputs[0][0];
+    const len = inp ? inp.length : 128;
+    for (let i = 0; i < len; i++) {
+      let x = inp ? inp[i] : 0;
+      if (!Number.isFinite(x)) x = 0;
+      const y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
+      this.x2 = this.x1;
+      this.x1 = x;
+      this.y2 = this.y1;
+      this.y1 = y;
+      this.buf[this.n++] = y > 0.98 ? 0.98 : y < -0.98 ? -0.98 : y;
+      if (this.n === this.buf.length) this.flush();
+    }
+    return true;
+  }
+}
+registerProcessor('nw-record', NwRecord);
 `;
 
 export type GuardEvent = 'blowup' | 'trip' | 'state';
@@ -292,6 +362,15 @@ export class AudioEngine {
   private sink: GainNode | null = null;
   /** The listener's volume control, after the output node's saturator. */
   private volume: GainNode | null = null;
+  /** Between the patch and the volume: closes while the original of a traced sound plays instead. */
+  private patchGate: GainNode | null = null;
+  /** The patch's output for recording, before volume and mute. */
+  private recordBus: GainNode | null = null;
+  private recorder: AudioWorkletNode | null = null;
+  private onRecordChunk: ((chunk: Float32Array) => void) | null = null;
+  private onRecordEnd: (() => void) | null = null;
+  /** The original of a traced sound, looping, while it is being compared. */
+  private reference: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
   private volumeLevel = 1;
   private muted = false;
   private voices = new Map<string, Voice>();
@@ -327,6 +406,9 @@ export class AudioEngine {
       this.sink.connect(ctx.destination);
       this.volume = ctx.createGain();
       this.volume.gain.value = this.muted ? 0 : this.volumeLevel;
+      this.patchGate = ctx.createGain();
+      this.patchGate.connect(this.volume);
+      this.recordBus = ctx.createGain();
       this.final = ctx.createAnalyser();
       this.final.fftSize = this.finalBuf.length;
       this.final.connect(this.sink);
@@ -349,6 +431,7 @@ export class AudioEngine {
           .then(() => {
             this.pulseOk = true;
             this.installGuard(ctx);
+            this.installRecorder(ctx);
           })
           .catch(() => {
             // No worklets here: pulse nodes stay silent, everything else works.
@@ -419,6 +502,107 @@ export class AudioEngine {
       this.volume.connect(ctx.destination);
       this.volume.connect(this.final!);
     }
+  }
+
+  private installRecorder(ctx: AudioContext): void {
+    const rec = new AudioWorkletNode(ctx, 'nw-record', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      channelCount: 1,
+      channelCountMode: 'explicit',
+    });
+    rec.port.onmessage = (e: MessageEvent<{ type: string; data?: Float32Array }>) => {
+      if (e.data.type === 'chunk' && e.data.data) this.onRecordChunk?.(e.data.data);
+      else if (e.data.type === 'end') {
+        const done = this.onRecordEnd;
+        this.onRecordChunk = null;
+        this.onRecordEnd = null;
+        done?.();
+      }
+    };
+    this.recordBus!.connect(rec);
+    // Silent, but connected, so the browser keeps running it.
+    rec.connect(this.sink!);
+    this.recorder = rec;
+  }
+
+  get sampleRate(): number {
+    return this.ctx?.sampleRate ?? 44100;
+  }
+
+  /** True once the audio is running with the recorder available. */
+  get canRecord(): boolean {
+    return this.recorder !== null && this.running;
+  }
+
+  /** Starts handing over what the patch makes, in chunks, until stopRecording(). */
+  startRecording(onChunk: (chunk: Float32Array) => void): boolean {
+    if (!this.recorder) return false;
+    this.onRecordChunk = onChunk;
+    this.recorder.port.postMessage({ type: 'arm', on: true });
+    return true;
+  }
+
+  /** Stops recording; resolves once the last chunk has been handed over. */
+  stopRecording(): Promise<void> {
+    const rec = this.recorder;
+    if (!rec || !this.onRecordChunk) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.onRecordEnd = resolve;
+      rec.port.postMessage({ type: 'arm', on: false });
+    });
+  }
+
+  /**
+   * Plays the original of a traced sound in place of the patch, looping, through
+   * the same volume and guard. The patch fades out underneath and back in on stop.
+   */
+  playReference(buffer: AudioBuffer): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.volume || !this.patchGate) return;
+    this.stopReference();
+    const t = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.setTargetAtTime(1, t, 0.04);
+    gain.connect(this.volume);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.connect(gain);
+    source.start();
+    this.reference = { source, gain };
+    this.patchGate.gain.cancelScheduledValues(t);
+    this.patchGate.gain.setTargetAtTime(0, t, 0.04);
+  }
+
+  stopReference(): void {
+    const ctx = this.ctx;
+    const ref = this.reference;
+    this.reference = null;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    if (ref) {
+      ref.gain.gain.cancelScheduledValues(t);
+      ref.gain.gain.setTargetAtTime(0, t, 0.04);
+      ref.source.stop(t + 0.3);
+      window.setTimeout(() => ref.gain.disconnect(), 400);
+    }
+    if (this.patchGate) {
+      this.patchGate.gain.cancelScheduledValues(t);
+      this.patchGate.gain.setTargetAtTime(1, t, 0.04);
+    }
+  }
+
+  get referencePlaying(): boolean {
+    return this.reference !== null;
+  }
+
+  /** Decodes a sound file with the browser's own decoders (mp3, wav, ogg, and more). */
+  async decode(data: ArrayBuffer): Promise<AudioBuffer> {
+    const ctx = this.ctx ?? new OfflineAudioContext(1, 1, 44100);
+    return ctx.decodeAudioData(data);
   }
 
   /** Turns the speaker guard's protection on or off. */
@@ -537,11 +721,19 @@ export class AudioEngine {
   }
 
   /** Replaces a steps node's melody, live. */
-  setSteps(id: string, steps: number[]): void {
+  setSteps(id: string, steps: number[], scale: ScaleId = DEFAULT_SCALE): void {
     const voice = this.voices.get(id);
     if (!voice?.setSteps) return;
-    voice.stepsKey = steps.join();
-    voice.setSteps(steps);
+    voice.stepsKey = stepsKey(steps, scale);
+    voice.setSteps(steps, scale);
+  }
+
+  /** Replaces a contour node's shape, live. */
+  setCurve(id: string, curve: number[]): void {
+    const voice = this.voices.get(id);
+    if (!voice?.setCurve) return;
+    voice.curveKey = curve.join();
+    voice.setCurve(curve);
   }
 
   sync(patch: Patch): void {
@@ -576,7 +768,8 @@ export class AudioEngine {
         const v = node.params[key];
         if (v !== undefined && v !== voice.values[key]) this.setParam(node.id, key, v);
       }
-      if (node.steps && node.steps.join() !== voice.stepsKey) this.setSteps(node.id, node.steps);
+      if (node.steps && stepsKey(node.steps, scaleOf(node)) !== voice.stepsKey) this.setSteps(node.id, node.steps, scaleOf(node));
+      if (node.curve && node.curve.join() !== voice.curveKey) this.setCurve(node.id, node.curve);
     }
 
     for (const [id, w] of wires) {
@@ -616,10 +809,10 @@ export class AudioEngine {
    */
   scope(id: string): Scope | null {
     const voice = this.voices.get(id);
-    if (!voice || !this.running) return null;
+    if (!voice?.analyser || !this.running) return null;
     const now = performance.now();
     if (now - voice.stamp > SCOPE_TTL_MS) {
-      voice.analyser.getFloatTimeDomainData(voice.buf);
+      voice.analyser!.getFloatTimeDomainData(voice.buf);
       let peak = 0;
       for (let i = 0; i < voice.buf.length; i++) {
         const a = Math.abs(voice.buf[i]);
@@ -649,268 +842,375 @@ export class AudioEngine {
   }
 
   private build(ctx: AudioContext, node: PatchNode): Voice {
-    const spec = SPECS[node.type];
-    const analyser = ctx.createAnalyser();
+    return buildVoice(ctx, node, {
+      sink: this.sink!,
+      main: this.patchGate ?? this.volume ?? ctx.destination,
+      record: this.recordBus,
+      worklets: this.pulseOk,
+    });
+  }
+}
+
+/** Where a voice's sound goes, and what the context it lives in can do. */
+export interface VoiceEnv {
+  /** Silent sink that keeps analysers pulled; null for no analysers. */
+  sink: AudioNode | null;
+  /** Where the output node plays to. */
+  main: AudioNode;
+  /** A second tap of the output, for recording; null for none. */
+  record: AudioNode | null;
+  /** True once the worklets (pulse, steps) are loaded. */
+  worklets: boolean;
+  /** Randomness for noise and rooms; seeded for repeatable offline renders. */
+  random?: () => number;
+}
+
+/** Builds the Web Audio nodes for one patch node. */
+export function buildVoice(ctx: BaseAudioContext, node: PatchNode, env: VoiceEnv): Voice {
+  const spec = SPECS[node.type];
+  // Every voice ends in a tap: an analyser for drawing its wires, or, where
+  // nothing draws, a gain going nowhere, which costs nothing because nothing pulls it.
+  let analyser: AnalyserNode | null = null;
+  if (env.sink) {
+    analyser = ctx.createAnalyser();
     analyser.fftSize = SCOPE_SIZE;
-    analyser.connect(this.sink!);
+    analyser.connect(env.sink);
+  }
+  const tap: AudioNode = analyser ?? ctx.createGain();
 
-    const val = (key: string): number => node.params[key] ?? spec.params.find((p) => p.key === key)!.def;
-    const smooth =
-      (...params: AudioParam[]): Setter =>
-      (v, t) => {
-        for (const p of params) p.setTargetAtTime(v, t, SMOOTH);
+  const val = (key: string): number => node.params[key] ?? spec.params.find((p) => p.key === key)!.def;
+  const smooth =
+    (...params: AudioParam[]): Setter =>
+    (v, t) => {
+      for (const p of params) p.setTargetAtTime(v, t, SMOOTH);
+    };
+  const base = {
+    type: node.type,
+    analyser,
+    values: { ...node.params },
+    vcaOpen: true,
+    buf: new Float32Array(SCOPE_SIZE),
+    peak: 0,
+    stamp: -Infinity,
+  };
+  const all: AudioNode[] = [tap];
+  const track = <T extends AudioNode>(n: T): T => {
+    all.push(n);
+    return n;
+  };
+  const dispose = (): void => {
+    for (const n of all) {
+      if ('stop' in n) (n as AudioScheduledSourceNode).stop();
+      n.disconnect();
+    }
+  };
+
+  switch (spec.kind) {
+    case 'osc':
+    case 'noise': {
+      // source -> amp (the gain setting) -> vca (the gain port) -> out
+      const amp = track(ctx.createGain());
+      amp.gain.value = val('gain');
+      const vca = track(ctx.createGain());
+      amp.connect(vca);
+      vca.connect(tap);
+      const ports: Voice['ports'] = { gain: vca.gain };
+      const setters: Voice['setters'] = { gain: smooth(amp.gain) };
+      if (spec.kind === 'osc') {
+        const osc = track(ctx.createOscillator());
+        osc.type = node.type === 'saw' ? 'sawtooth' : (node.type as OscillatorType);
+        osc.frequency.value = val('freq');
+        // Incoming modulation is scaled by the oscillator's own frequency, so
+        // FM keeps its character when the pitch changes.
+        const fm = track(ctx.createGain());
+        fm.gain.value = val('freq');
+        fm.connect(osc.frequency);
+        ports.freq = fm;
+        setters.freq = smooth(osc.frequency, fm.gain);
+        osc.connect(amp);
+        osc.start();
+      } else {
+        const noise = track(ctx.createBufferSource());
+        noise.buffer = noiseBuffer(ctx, env.random);
+        noise.loop = true;
+        noise.connect(amp);
+        noise.start();
+      }
+      return { ...base, out: vca, ports, setters, vca: vca.gain, dispose };
+    }
+
+    case 'pulse': {
+      if (!env.worklets) {
+        const silent = track(ctx.createGain());
+        silent.connect(tap);
+        return { ...base, out: silent, ports: {}, setters: {}, dispose };
+      }
+      const pulse = track(
+        new AudioWorkletNode(ctx, 'nw-pulse', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] }),
+      );
+      const rate = pulse.parameters.get('rate')!;
+      const decay = pulse.parameters.get('decay')!;
+      const shift = pulse.parameters.get('shift')!;
+      rate.value = val('rate');
+      decay.value = val('decay');
+      shift.value = val('shift');
+      pulse.connect(tap);
+      return {
+        ...base,
+        out: pulse,
+        ports: {},
+        // Unsmoothed: a gliding rate (or shift) would fire a burst of beats on the way.
+        setters: {
+          rate: (v, t) => rate.setValueAtTime(v, t),
+          decay: (v, t) => decay.setValueAtTime(v, t),
+          shift: (v, t) => shift.setValueAtTime(v, t),
+        },
+        dispose,
       };
-    const base = {
-      type: node.type,
-      analyser,
-      values: { ...node.params },
-      vcaOpen: true,
-      buf: new Float32Array(SCOPE_SIZE),
-      peak: 0,
-      stamp: -Infinity,
-    };
-    const all: AudioNode[] = [analyser];
-    const track = <T extends AudioNode>(n: T): T => {
-      all.push(n);
-      return n;
-    };
-    const dispose = (): void => {
-      for (const n of all) {
-        if ('stop' in n) (n as AudioScheduledSourceNode).stop();
-        n.disconnect();
-      }
-    };
+    }
 
-    switch (spec.kind) {
-      case 'osc':
-      case 'noise': {
-        // source -> amp (the gain setting) -> vca (the gain port) -> out
-        const amp = track(ctx.createGain());
-        amp.gain.value = val('gain');
-        const vca = track(ctx.createGain());
-        amp.connect(vca);
-        vca.connect(analyser);
-        const ports: Voice['ports'] = { gain: vca.gain };
-        const setters: Voice['setters'] = { gain: smooth(amp.gain) };
-        if (spec.kind === 'osc') {
-          const osc = track(ctx.createOscillator());
-          osc.type = node.type === 'saw' ? 'sawtooth' : (node.type as OscillatorType);
-          osc.frequency.value = val('freq');
-          // Incoming modulation is scaled by the oscillator's own frequency, so
-          // FM keeps its character when the pitch changes.
-          const fm = track(ctx.createGain());
-          fm.gain.value = val('freq');
-          fm.connect(osc.frequency);
-          ports.freq = fm;
-          setters.freq = smooth(osc.frequency, fm.gain);
-          osc.connect(amp);
-          osc.start();
-        } else {
-          const noise = track(ctx.createBufferSource());
-          noise.buffer = noiseBuffer(ctx);
-          noise.loop = true;
-          noise.connect(amp);
-          noise.start();
-        }
-        return { ...base, out: vca, ports, setters, vca: vca.gain, dispose };
+    case 'steps': {
+      if (!env.worklets) {
+        const silent = track(ctx.createGain());
+        silent.connect(tap);
+        return { ...base, out: silent, ports: {}, setters: {}, dispose };
       }
-
-      case 'pulse': {
-        if (!this.pulseOk) {
-          const silent = track(ctx.createGain());
-          silent.connect(analyser);
-          return { ...base, out: silent, ports: {}, setters: {}, dispose };
-        }
-        const pulse = track(
-          new AudioWorkletNode(ctx, 'nw-pulse', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] }),
-        );
-        const rate = pulse.parameters.get('rate')!;
-        const decay = pulse.parameters.get('decay')!;
-        rate.value = val('rate');
-        decay.value = val('decay');
-        pulse.connect(analyser);
-        return {
-          ...base,
-          out: pulse,
-          ports: {},
-          // Unsmoothed: a gliding rate would fire a burst of beats on the way.
-          setters: { rate: (v, t) => rate.setValueAtTime(v, t), decay: (v, t) => decay.setValueAtTime(v, t) },
-          dispose,
-        };
-      }
-
-      case 'steps': {
-        if (!this.pulseOk) {
-          const silent = track(ctx.createGain());
-          silent.connect(analyser);
-          return { ...base, out: silent, ports: {}, setters: {}, dispose };
-        }
-        const seq = track(
-          new AudioWorkletNode(ctx, 'nw-steps', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] }),
-        );
-        const rate = seq.parameters.get('rate')!;
-        rate.value = val('rate');
-        seq.connect(analyser);
-        let steps = node.steps ?? [0];
-        let length = val('length');
-        const send = (): void => seq.port.postMessage(steps.slice(0, Math.max(1, Math.round(length))).map(degreeOffset));
-        send();
-        return {
-          ...base,
-          out: seq,
-          ports: {},
-          setters: {
-            rate: (v, t) => rate.setValueAtTime(v, t),
-            length: (v) => {
-              length = v;
-              send();
-            },
-          },
-          setSteps: (next) => {
-            steps = [...next];
+      let steps = node.steps ?? [0];
+      let scale = scaleOf(node);
+      let length = val('length');
+      const offsets = (): number[] => steps.slice(0, Math.max(1, Math.round(length))).map((d) => degreeOffset(d, scale));
+      const seq = track(
+        new AudioWorkletNode(ctx, 'nw-steps', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+          // Handed over at birth, so even the first instant of an offline render has the melody.
+          processorOptions: { values: offsets() },
+        }),
+      );
+      const rate = seq.parameters.get('rate')!;
+      rate.value = val('rate');
+      seq.connect(tap);
+      const send = (): void => seq.port.postMessage(offsets());
+      return {
+        ...base,
+        out: seq,
+        ports: {},
+        setters: {
+          rate: (v, t) => rate.setValueAtTime(v, t),
+          length: (v) => {
+            length = v;
             send();
           },
-          stepsKey: steps.join(),
-          dispose,
-        };
-      }
+        },
+        setSteps: (next, nextScale) => {
+          steps = [...next];
+          scale = nextScale;
+          send();
+        },
+        stepsKey: stepsKey(steps, scale),
+        dispose,
+      };
+    }
 
-      case 'filter': {
-        const biquad = track(ctx.createBiquadFilter());
-        biquad.type = node.type as BiquadFilterType;
-        biquad.frequency.value = val('freq');
-        biquad.Q.value = val('Q');
-        const sweep = track(ctx.createGain());
-        sweep.gain.value = FILTER_SWEEP_CENTS;
-        sweep.connect(biquad.detune);
-        biquad.connect(analyser);
-        return {
-          ...base,
-          out: biquad,
-          ports: { input: biquad, freq: sweep, Q: biquad.Q },
-          setters: { freq: smooth(biquad.frequency), Q: smooth(biquad.Q) },
-          dispose,
-        };
-      }
-
-      case 'drive': {
-        // Push the signal into a soft clipper: more drive, more grit.
-        const pre = track(ctx.createGain());
-        pre.gain.value = val('drive');
-        const shaper = track(ctx.createWaveShaper());
-        const curve = new Float32Array(2049);
-        for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(((i / (curve.length - 1)) * 2 - 1) * 3);
-        shaper.curve = curve;
-        shaper.oversample = '4x';
-        const post = track(ctx.createGain());
-        post.gain.value = 0.5;
-        pre.connect(shaper);
-        shaper.connect(post);
-        post.connect(analyser);
-        return { ...base, out: post, ports: { input: pre }, setters: { drive: smooth(pre.gain) }, dispose };
-      }
-
-      case 'echo': {
-        const input = track(ctx.createGain());
-        const out = track(ctx.createGain());
-        const delay = track(ctx.createDelay(2.5));
-        const feedback = track(ctx.createGain());
-        const wet = track(ctx.createGain());
-        delay.delayTime.value = val('time');
-        feedback.gain.value = val('feedback');
-        wet.gain.value = 0.7;
-        input.connect(out);
-        input.connect(delay);
-        delay.connect(feedback);
-        feedback.connect(delay);
-        delay.connect(wet);
-        wet.connect(out);
-        out.connect(analyser);
-        return {
-          ...base,
-          out,
-          ports: { input },
-          setters: {
-            time: (v, t) => delay.delayTime.setTargetAtTime(v, t, 0.06),
-            feedback: smooth(feedback.gain),
+    case 'contour': {
+      // shape (a looping buffer holding one loop of the curve) -> amp (the gain setting) -> out.
+      // Native playback, no worklet: a dozen contours cost next to nothing, even offline.
+      const amp = track(ctx.createGain());
+      amp.gain.value = val('gain');
+      amp.connect(tap);
+      let curve = node.curve ?? [0, 1];
+      let time = val('time');
+      let source: AudioBufferSourceNode | null = null;
+      // Starts the loop where the shared clock says it should be, so loops line up with everything else.
+      const play = (): void => {
+        source?.stop();
+        source?.disconnect();
+        source = ctx.createBufferSource();
+        source.buffer = contourBuffer(ctx, curve, time);
+        source.loop = true;
+        source.connect(amp);
+        source.start(ctx.currentTime, ctx.currentTime % time);
+      };
+      play();
+      return {
+        ...base,
+        out: amp,
+        ports: {},
+        setters: {
+          time: (v) => {
+            time = v;
+            play();
           },
-          dispose,
-        };
-      }
+          gain: smooth(amp.gain),
+        },
+        setCurve: (next) => {
+          curve = [...next];
+          play();
+        },
+        curveKey: curve.join(),
+        dispose() {
+          source?.stop();
+          source?.disconnect();
+          dispose();
+        },
+      };
+    }
 
-      case 'space': {
-        const input = track(ctx.createGain());
-        const out = track(ctx.createGain());
-        const reverb = track(ctx.createConvolver());
-        const wet = track(ctx.createGain());
-        reverb.buffer = impulse(ctx, val('size'));
-        wet.gain.value = val('mix');
-        input.connect(out);
-        input.connect(reverb);
-        reverb.connect(wet);
-        wet.connect(out);
-        out.connect(analyser);
-        let timer = 0;
-        return {
-          ...base,
-          out,
-          ports: { input },
-          setters: {
-            // Rebuilding the room is not free, so wait for the sweep to settle.
-            size: (v) => {
-              clearTimeout(timer);
-              timer = window.setTimeout(() => {
-                reverb.buffer = impulse(ctx, v);
-              }, 120);
-            },
-            mix: smooth(wet.gain),
-          },
-          dispose() {
+    case 'filter': {
+      const biquad = track(ctx.createBiquadFilter());
+      biquad.type = node.type as BiquadFilterType;
+      biquad.frequency.value = val('freq');
+      biquad.Q.value = val('Q');
+      const sweep = track(ctx.createGain());
+      sweep.gain.value = FILTER_SWEEP_CENTS;
+      sweep.connect(biquad.detune);
+      biquad.connect(tap);
+      return {
+        ...base,
+        out: biquad,
+        ports: { input: biquad, freq: sweep, Q: biquad.Q },
+        setters: { freq: smooth(biquad.frequency), Q: smooth(biquad.Q) },
+        dispose,
+      };
+    }
+
+    case 'drive': {
+      // Push the signal into a soft clipper: more drive, more grit.
+      const pre = track(ctx.createGain());
+      pre.gain.value = val('drive');
+      const shaper = track(ctx.createWaveShaper());
+      const curve = new Float32Array(2049);
+      for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(((i / (curve.length - 1)) * 2 - 1) * 3);
+      shaper.curve = curve;
+      shaper.oversample = '4x';
+      const post = track(ctx.createGain());
+      post.gain.value = 0.5;
+      pre.connect(shaper);
+      shaper.connect(post);
+      post.connect(tap);
+      return { ...base, out: post, ports: { input: pre }, setters: { drive: smooth(pre.gain) }, dispose };
+    }
+
+    case 'echo': {
+      const input = track(ctx.createGain());
+      const out = track(ctx.createGain());
+      const delay = track(ctx.createDelay(2.5));
+      const feedback = track(ctx.createGain());
+      const wet = track(ctx.createGain());
+      delay.delayTime.value = val('time');
+      feedback.gain.value = val('feedback');
+      wet.gain.value = 0.7;
+      input.connect(out);
+      input.connect(delay);
+      delay.connect(feedback);
+      feedback.connect(delay);
+      delay.connect(wet);
+      wet.connect(out);
+      out.connect(tap);
+      return {
+        ...base,
+        out,
+        ports: { input },
+        setters: {
+          time: (v, t) => delay.delayTime.setTargetAtTime(v, t, 0.06),
+          feedback: smooth(feedback.gain),
+        },
+        dispose,
+      };
+    }
+
+    case 'space': {
+      const input = track(ctx.createGain());
+      const out = track(ctx.createGain());
+      const reverb = track(ctx.createConvolver());
+      const wet = track(ctx.createGain());
+      reverb.buffer = impulse(ctx, val('size'), env.random);
+      wet.gain.value = val('mix');
+      input.connect(out);
+      input.connect(reverb);
+      reverb.connect(wet);
+      wet.connect(out);
+      out.connect(tap);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return {
+        ...base,
+        out,
+        ports: { input },
+        setters: {
+          // Rebuilding the room is not free, so wait for the sweep to settle.
+          size: (v) => {
             clearTimeout(timer);
-            dispose();
+            timer = window.setTimeout(() => {
+              reverb.buffer = impulse(ctx, v);
+            }, 120);
           },
-        };
-      }
+          mix: smooth(wet.gain),
+        },
+        dispose() {
+          clearTimeout(timer);
+          dispose();
+        },
+      };
+    }
 
-      case 'output': {
-        // Master gain into a soft saturator: loud patches round off, they do not crackle or pump.
-        const master = track(ctx.createGain());
-        master.gain.value = val('gain');
-        const pre = track(ctx.createGain());
-        pre.gain.value = 1 / HEADROOM;
-        const shaper = track(ctx.createWaveShaper());
-        const curve = new Float32Array(4097);
-        for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(((i / (curve.length - 1)) * 2 - 1) * HEADROOM);
-        shaper.curve = curve;
-        shaper.oversample = '2x';
-        master.connect(pre);
-        pre.connect(shaper);
-        shaper.connect(this.volume ?? ctx.destination);
-        shaper.connect(analyser);
-        return { ...base, out: null, ports: { input: master }, setters: { gain: smooth(master.gain) }, dispose };
-      }
+    case 'output': {
+      // Master gain into a soft saturator: loud patches round off, they do not crackle or pump.
+      const master = track(ctx.createGain());
+      master.gain.value = val('gain');
+      const pre = track(ctx.createGain());
+      pre.gain.value = 1 / HEADROOM;
+      const shaper = track(ctx.createWaveShaper());
+      const curve = new Float32Array(4097);
+      for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(((i / (curve.length - 1)) * 2 - 1) * HEADROOM);
+      shaper.curve = curve;
+      shaper.oversample = '2x';
+      master.connect(pre);
+      pre.connect(shaper);
+      shaper.connect(env.main);
+      if (env.record) shaper.connect(env.record);
+      shaper.connect(tap);
+      return { ...base, out: null, ports: { input: master }, setters: { gain: smooth(master.gain) }, dispose };
     }
   }
 }
 
-let cachedNoise: { ctx: AudioContext; buffer: AudioBuffer } | null = null;
+let cachedNoise: { ctx: BaseAudioContext; buffer: AudioBuffer } | null = null;
 
-function noiseBuffer(ctx: AudioContext): AudioBuffer {
+function noiseBuffer(ctx: BaseAudioContext, random: () => number = Math.random): AudioBuffer {
   if (cachedNoise?.ctx === ctx) return cachedNoise.buffer;
   const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const data = buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  for (let i = 0; i < data.length; i++) data[i] = random() * 2 - 1;
   cachedNoise = { ctx, buffer };
   return buffer;
 }
 
+/** Lowest rate a buffer may have; plenty for a shape that moves over seconds. */
+const CONTOUR_RATE = 3000;
+
+/** One loop of a contour as a buffer: the points joined by straight lines, wrapping to the first. */
+function contourBuffer(ctx: BaseAudioContext, curve: number[], seconds: number): AudioBuffer {
+  const length = Math.max(2, Math.round(seconds * CONTOUR_RATE));
+  const buffer = ctx.createBuffer(1, length, CONTOUR_RATE);
+  const data = buffer.getChannelData(0);
+  const n = curve.length;
+  for (let i = 0; i < length; i++) {
+    const at = (i / length) * n;
+    const k = Math.floor(at);
+    const f = at - k;
+    data[i] = curve[k % n] * (1 - f) + curve[(k + 1) % n] * f;
+  }
+  return buffer;
+}
+
 /** A synthetic room: stereo noise fading by 60 dB over `seconds`. */
-function impulse(ctx: AudioContext, seconds: number): AudioBuffer {
+function impulse(ctx: BaseAudioContext, seconds: number, random: () => number = Math.random): AudioBuffer {
   const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
   const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
     const data = buffer.getChannelData(ch);
-    for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * Math.exp((-6.9 * i) / length);
+    for (let i = 0; i < length; i++) data[i] = (random() * 2 - 1) * Math.exp((-6.9 * i) / length);
   }
   return buffer;
 }

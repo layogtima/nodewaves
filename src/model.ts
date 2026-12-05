@@ -8,6 +8,7 @@ export type NodeType =
   | 'noise'
   | 'pulse'
   | 'steps'
+  | 'contour'
   | 'lowpass'
   | 'highpass'
   | 'bandpass'
@@ -16,7 +17,7 @@ export type NodeType =
   | 'space'
   | 'output';
 
-export type NodeKind = 'osc' | 'noise' | 'pulse' | 'steps' | 'filter' | 'drive' | 'echo' | 'space' | 'output';
+export type NodeKind = 'osc' | 'noise' | 'pulse' | 'steps' | 'contour' | 'filter' | 'drive' | 'echo' | 'space' | 'output';
 /** What a node is for: makes sound, moves a setting, or shapes sound passing through. */
 export type Family = 'source' | 'control' | 'process' | 'output';
 export type Role = 'audio' | 'mod';
@@ -31,7 +32,7 @@ export interface ParamSpec {
   /** Sweeps additively across the range instead of multiplicatively. */
   linear?: boolean;
   /** Values a sweep settles on unless Shift is held. */
-  snap?: 'note' | 'rate' | 'int';
+  snap?: 'note' | 'rate' | 'int' | 'fraction';
   unit?: string;
 }
 
@@ -57,6 +58,13 @@ export interface PatchNode {
   x: number;
   y: number;
   params: Record<string, number>;
+  /**
+   * A contour node's shape: levels 0..1, evenly spaced over one loop and joined
+   * by straight lines. CURVE_MIN to CURVE_MAX points.
+   */
+  curve?: number[];
+  /** A steps node's scale; absent means pentatonic. */
+  scale?: ScaleId;
   /** A steps node's melody: one scale degree per step. Always STEP_SLOTS long. */
   steps?: number[];
   group?: string;
@@ -78,6 +86,8 @@ export interface Group {
   y: number;
   /** The fold this fold sits inside, if any. */
   group?: string;
+  /** What it is, when it has a name (a traced instrument: "drums", "chords"). */
+  name?: string;
 }
 
 export interface Patch {
@@ -93,19 +103,30 @@ export const OUTPUT_ID = 'out';
 export const STEP_SLOTS = 16;
 /** Highest scale degree a step can hold: two octaves above the root. */
 export const MAX_DEGREE = 10;
+/** A contour has this many points when drawn fresh; traced ones carry up to CURVE_MAX. */
+export const CURVE_POINTS = 32;
+export const CURVE_MIN = 2;
+export const CURVE_MAX = 256;
+
+/** A fresh contour: a slow swell up and back down, the shape of a breath. */
+export function defaultCurve(): number[] {
+  return Array.from({ length: CURVE_POINTS }, (_, i) => Math.round(100 * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / CURVE_POINTS))) / 100);
+}
 const DEFAULT_STEPS = [0, 2, 3, 5, 4, 3, 2, 3, 0, 2, 3, 5, 7, 5, 4, 3];
 
 /**
  * A fresh melody: a wandering line that mostly moves by a step or two, so it
  * sounds like a tune rather than noise. `random` is injectable for tests.
  */
-export function randomSteps(random: () => number = Math.random): number[] {
+export function randomSteps(random: () => number = Math.random, max: number = MAX_DEGREE): number[] {
   const out: number[] = [];
-  let degree = Math.floor(random() * 6);
+  // Steps scale with the scale: a wider scale takes wider strides to cover the same ground.
+  const stride = max / MAX_DEGREE;
+  let degree = Math.floor(random() * (max / 2 + 1));
   for (let i = 0; i < STEP_SLOTS; i++) {
     out.push(degree);
     const leap = random() < 0.15 ? 2 : 1;
-    degree = clamp(degree + Math.round((random() * 4 - 2) * leap), 0, MAX_DEGREE);
+    degree = clamp(degree + Math.round((random() * 4 - 2) * leap * stride), 0, max);
   }
   return out;
 }
@@ -162,6 +183,8 @@ export const SPECS: Record<NodeType, NodeSpec> = {
     params: [
       { key: 'rate', min: 0.05, max: 32, def: 2, snap: 'rate', unit: '/s' },
       { key: 'decay', min: 0.005, max: 4, def: 0.25, unit: 's' },
+      // How far into each period the hit lands: 1/2 at half the beat rate is beats two and four.
+      { key: 'shift', min: 0, max: 0.99, def: 0, linear: true, snap: 'fraction' },
     ],
     ports: [],
     hasOutput: true,
@@ -174,6 +197,18 @@ export const SPECS: Record<NodeType, NodeSpec> = {
     params: [
       { key: 'rate', min: 0.05, max: 32, def: 2, snap: 'rate', unit: '/s' },
       { key: 'length', min: 2, max: STEP_SLOTS, def: 8, linear: true, snap: 'int' },
+    ],
+    ports: [],
+    hasOutput: true,
+  },
+  contour: {
+    kind: 'contour',
+    family: 'control',
+    label: 'CONTOUR',
+    short: 'contour',
+    params: [
+      { key: 'time', min: 0.25, max: 60, def: 4, unit: 's' },
+      { key: 'gain', min: 0, max: 4, def: 1, floor: 0.001 },
     ],
     ports: [],
     hasOutput: true,
@@ -234,6 +269,7 @@ export const PICKER_TYPES: NodeType[] = [
   'noise',
   'pulse',
   'steps',
+  'contour',
   'lowpass',
   'highpass',
   'bandpass',
@@ -255,6 +291,7 @@ export function defaultParams(type: NodeType): Record<string, number> {
 export function makeNode(type: NodeType, x: number, y: number, id: string = uid()): PatchNode {
   const node: PatchNode = { id, type, x, y, params: defaultParams(type) };
   if (type === 'steps') node.steps = [...DEFAULT_STEPS];
+  if (type === 'contour') node.curve = defaultCurve();
   return node;
 }
 
@@ -317,22 +354,69 @@ export function paramFraction(spec: ParamSpec, v: number): number {
 /** A minor pentatonic, as semitones above A. Any two of these notes sound good together. */
 const SCALE = [0, 3, 5, 7, 10];
 
-/** Semitones above the root for a scale degree; degree 5 is the octave. */
-export function degreeSemitones(degree: number): number {
-  return 12 * Math.floor(degree / SCALE.length) + SCALE[((degree % SCALE.length) + SCALE.length) % SCALE.length];
+/**
+ * The scales a steps node can walk, as semitones above its root. Pentatonic
+ * is the default: any two of its notes sound good together, so drawing
+ * anywhere is safe. The others hold more of real music: minor and major keys,
+ * harmonic minor's raised seventh (the pull back home), and every semitone.
+ */
+export const SCALES = {
+  pentatonic: { label: 'pentatonic', notes: [0, 3, 5, 7, 10] },
+  minor: { label: 'minor', notes: [0, 2, 3, 5, 7, 8, 10] },
+  harmonic: { label: 'harmonic minor', notes: [0, 2, 3, 5, 7, 8, 11] },
+  major: { label: 'major', notes: [0, 2, 4, 5, 7, 9, 11] },
+  chromatic: { label: 'chromatic', notes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+} as const;
+export type ScaleId = keyof typeof SCALES;
+export const SCALE_IDS = Object.keys(SCALES) as ScaleId[];
+export const DEFAULT_SCALE: ScaleId = 'pentatonic';
+
+/** The highest degree in a scale: two octaves above the root. */
+export function maxDegree(scale: ScaleId = DEFAULT_SCALE): number {
+  return SCALES[scale].notes.length * 2;
+}
+
+/** Semitones above the root for a scale degree; one scale's length up is the octave. */
+export function degreeSemitones(degree: number, scale: ScaleId = DEFAULT_SCALE): number {
+  const notes = SCALES[scale].notes;
+  return 12 * Math.floor(degree / notes.length) + notes[((degree % notes.length) + notes.length) % notes.length];
+}
+
+/** The degree of a scale nearest to `semis` semitones above its root, within its two octaves. */
+export function nearestDegree(semis: number, scale: ScaleId = DEFAULT_SCALE): number {
+  let best = 0;
+  for (let d = 1; d <= maxDegree(scale); d++) {
+    if (Math.abs(degreeSemitones(d, scale) - semis) < Math.abs(degreeSemitones(best, scale) - semis)) best = d;
+  }
+  return best;
 }
 
 /**
  * What a steps node sends for a degree: how far above the root, as a fraction
  * of the root. Wired into an oscillator's freq (which is relative), degree 0
- * leaves the pitch alone and degree 5 doubles it.
+ * leaves the pitch alone and the octave doubles it.
  */
-export function degreeOffset(degree: number): number {
-  return 2 ** (degreeSemitones(degree) / 12) - 1;
+export function degreeOffset(degree: number, scale: ScaleId = DEFAULT_SCALE): number {
+  return 2 ** (degreeSemitones(degree, scale) / 12) - 1;
+}
+
+/** A steps node's scale (pentatonic unless it says otherwise). */
+export function scaleOf(node: { scale?: ScaleId }): ScaleId {
+  return node.scale ?? DEFAULT_SCALE;
 }
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 /** Below this an oscillator is a slow mover, not a pitch, so it is left alone. */
 const LOWEST_NOTE_HZ = 20;
+/** Where in a period a shifted pulse may land: straight eighths and swung thirds. */
+const FRACTIONS = [0, 1 / 8, 1 / 6, 1 / 4, 1 / 3, 3 / 8, 1 / 2, 5 / 8, 2 / 3, 3 / 4, 5 / 6, 7 / 8];
+const FRACTION_NAMES = ['0', '1/8', '1/6', '1/4', '1/3', '3/8', '1/2', '5/8', '2/3', '3/4', '5/6', '7/8'];
+
+/** The nearest musical fraction of a period (a shift past the last wraps round to 0). */
+export function snapFraction(v: number): number {
+  if (v > 15 / 16) return 0;
+  return FRACTIONS.reduce((best, f) => (Math.abs(f - v) < Math.abs(best - v) ? f : best), 0);
+}
+
 /** Pulses per second that divide evenly into one another, so rhythms lock together. */
 const RATES = [0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16];
 
@@ -379,8 +463,14 @@ export function snapRate(rate: number): number {
 export function nudgeValue(spec: ParamSpec, v: number, dir: 1 | -1, fine: boolean, free: boolean): number {
   const { min, max } = spec;
   if (spec.snap === 'int') return clamp(Math.round(v) + dir, min, max);
-  if (spec.linear) return clamp(v + (dir * (max - min)) / (fine ? 400 : 40), min, max);
+  if (spec.linear && spec.snap !== 'fraction') return clamp(v + (dir * (max - min)) / (fine ? 400 : 40), min, max);
+  if (spec.linear && (free || fine)) return clamp(v + (dir * (max - min)) / (fine ? 400 : 40), min, max);
   const snapped = !free && !fine;
+  if (spec.snap === 'fraction' && snapped) {
+    const at = FRACTIONS.findIndex((f) => Math.abs(f - v) < 1e-6);
+    if (at >= 0) return FRACTIONS[(at + dir + FRACTIONS.length) % FRACTIONS.length];
+    return snapFraction(v);
+  }
   if (spec.snap === 'note' && snapped && v >= LOWEST_NOTE_HZ) {
     let c = v;
     for (let i = 0; i < 6; i++) {
@@ -411,6 +501,7 @@ export function quantizable(type: NodeType): boolean {
 export function snapParam(spec: ParamSpec, v: number, free: boolean): number {
   if (spec.snap === 'int') return clamp(Math.round(v), spec.min, spec.max); // never fractional
   if (free || !spec.snap) return v;
+  if (spec.snap === 'fraction') return snapFraction(v);
   return clamp(spec.snap === 'note' ? snapNote(v) : snapRate(v), spec.min, spec.max);
 }
 
@@ -437,6 +528,10 @@ function formatFine(v: number): string {
  * Unquantized, pitch and rate get a fourth digit, since the fine detail is the point.
  */
 export function formatParam(spec: ParamSpec, v: number, free = false): string {
+  if (spec.snap === 'fraction') {
+    const at = FRACTIONS.findIndex((f) => Math.abs(f - v) < 1e-6);
+    return at >= 0 ? FRACTION_NAMES[at] : formatValue(v);
+  }
   const fine = free && (spec.snap === 'note' || spec.snap === 'rate');
   const text = (fine ? formatFine(v) : formatValue(v)) + (spec.unit ?? '');
   const note = spec.snap === 'note' ? noteName(v) : null;
@@ -510,7 +605,8 @@ export function validatePatch(raw: unknown): Patch {
     for (const g of raw.groups) {
       if (!isObj(g) || typeof g.id !== 'string' || groupIds.has(g.id)) continue;
       groupIds.add(g.id);
-      patch.groups.push({ id: g.id, x: num(g.x, 0), y: num(g.y, 0) });
+      const name = typeof g.name === 'string' ? g.name.trim().slice(0, 24) : '';
+      patch.groups.push({ id: g.id, x: num(g.x, 0), y: num(g.y, 0), ...(name ? { name } : {}) });
       if (typeof g.group === 'string') parents.set(g.id, g.group);
     }
   }
@@ -544,7 +640,13 @@ export function validatePatch(raw: unknown): Patch {
     if (type === 'steps') {
       params.length = Math.round(params.length);
       const given = Array.isArray(n.steps) ? n.steps : [];
-      node.steps = DEFAULT_STEPS.map((def, i) => clamp(Math.round(num(given[i], def)), 0, MAX_DEGREE));
+      const scale = typeof n.scale === 'string' && n.scale in SCALES && n.scale !== DEFAULT_SCALE ? (n.scale as ScaleId) : undefined;
+      if (scale) node.scale = scale;
+      node.steps = DEFAULT_STEPS.map((def, i) => clamp(Math.round(num(given[i], def)), 0, maxDegree(scale)));
+    }
+    if (type === 'contour') {
+      const given = Array.isArray(n.curve) ? n.curve.slice(0, CURVE_MAX).map((v) => clamp(num(v, 0), 0, 1)) : [];
+      node.curve = given.length >= CURVE_MIN ? given : defaultCurve();
     }
     if (type !== 'output' && typeof n.group === 'string' && groupIds.has(n.group)) node.group = n.group;
     if (n.free === true && quantizable(type)) node.free = true;

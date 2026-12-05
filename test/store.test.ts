@@ -23,7 +23,7 @@ import {
   wireGeoms,
 } from '../src/layout';
 import { PICKER_TYPES } from '../src/model';
-import { createPatch, OUTPUT_ID, validatePatch } from '../src/model';
+import { createPatch, degreeSemitones, maxDegree, OUTPUT_ID, validatePatch } from '../src/model';
 import { Store } from '../src/store';
 
 function setup() {
@@ -360,9 +360,39 @@ describe('quantize switch', () => {
     const store = new Store();
     const steps = store.addNode('steps', 0, 0);
     const kinds = (id: string) => inspectorLayout(entities(store.patch).find((e) => e.id === id)!, { w: 1200, h: 800 }).rows.map((r) => r.kind);
-    expect(kinds(steps.id)).toEqual(['param', 'param', 'toggle', 'steps', 'action']);
+    expect(kinds(steps.id)).toEqual(['param', 'param', 'toggle', 'scale', 'steps', 'action']);
     const lp = store.addNode('lowpass', 0, 0);
     expect(kinds(lp.id)).not.toContain('toggle');
+  });
+});
+
+describe('scales', () => {
+  it('moves a melody to another scale, each note as near its pitch as the scale allows', () => {
+    const store = new Store();
+    const steps = store.addNode('steps', 0, 0);
+    const before = steps.steps!.map((d) => degreeSemitones(d));
+    expect(store.setScale(steps.id, 'chromatic')).toBe(true);
+    const node = store.patch.nodes.find((n) => n.id === steps.id)!;
+    expect(node.scale).toBe('chromatic');
+    // Every pentatonic note is in the chromatic scale: the tune is unchanged.
+    expect(node.steps!.map((d) => degreeSemitones(d, 'chromatic'))).toEqual(before);
+    store.setStep(steps.id, 0, maxDegree('chromatic'));
+    expect(node.steps![0]).toBe(24);
+    // Back to pentatonic, out-of-scale notes move to their nearest neighbour, and the default is not written out.
+    expect(store.setScale(steps.id, 'pentatonic')).toBe(true);
+    expect(node.scale).toBeUndefined();
+    expect(node.steps!.every((d) => d >= 0 && d <= maxDegree('pentatonic'))).toBe(true);
+    // One undo per change of scale.
+    store.undo();
+    expect(store.patch.nodes.find((n) => n.id === steps.id)!.scale).toBe('chromatic');
+  });
+
+  it('keeps a scale through saving and loading', () => {
+    const store = new Store();
+    const steps = store.addNode('steps', 0, 0);
+    store.setScale(steps.id, 'harmonic');
+    const back = validatePatch(JSON.parse(JSON.stringify(store.patch)));
+    expect(back.nodes.find((n) => n.id === steps.id)!.scale).toBe('harmonic');
   });
 });
 

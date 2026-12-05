@@ -1,0 +1,259 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "out",
+      "type": "output",
+      "x": 330,
+      "y": 40,
+      "params": {
+        "gain": 0.5
+      }
+    },
+    {
+      "id": "hat-beat",
+      "type": "pulse",
+      "x": -420,
+      "y": -210,
+      "params": {
+        "rate": 8,
+        "decay": 0.035,
+        "shift": 0
+      }
+    },
+    {
+      "id": "hat-noise",
+      "type": "noise",
+      "x": -270,
+      "y": -210,
+      "params": {
+        "gain": 1.2
+      }
+    },
+    {
+      "id": "hat-hp",
+      "type": "highpass",
+      "x": -120,
+      "y": -210,
+      "params": {
+        "freq": 7000,
+        "Q": 0.8
+      }
+    },
+    {
+      "id": "snare-beat",
+      "type": "pulse",
+      "x": -420,
+      "y": -70,
+      "params": {
+        "rate": 1,
+        "decay": 0.12,
+        "shift": 0
+      }
+    },
+    {
+      "id": "snare-noise",
+      "type": "noise",
+      "x": -270,
+      "y": -70,
+      "params": {
+        "gain": 1.4
+      }
+    },
+    {
+      "id": "snare-bp",
+      "type": "bandpass",
+      "x": -120,
+      "y": -70,
+      "params": {
+        "freq": 1800,
+        "Q": 1.5
+      }
+    },
+    {
+      "id": "wind-lfo",
+      "type": "triangle",
+      "x": -420,
+      "y": 70,
+      "params": {
+        "freq": 0.1,
+        "gain": 0.7
+      }
+    },
+    {
+      "id": "wind-noise",
+      "type": "noise",
+      "x": -270,
+      "y": 110,
+      "params": {
+        "gain": 0.9
+      }
+    },
+    {
+      "id": "wind-bp",
+      "type": "bandpass",
+      "x": -120,
+      "y": 90,
+      "params": {
+        "freq": 900,
+        "Q": 8
+      }
+    },
+    {
+      "id": "wind-space",
+      "type": "space",
+      "x": 110,
+      "y": 90,
+      "params": {
+        "size": 4,
+        "mix": 0.6
+      }
+    },
+    {
+      "id": "bass-beat",
+      "type": "pulse",
+      "x": -420,
+      "y": 230,
+      "params": {
+        "rate": 2,
+        "decay": 0.2,
+        "shift": 0
+      }
+    },
+    {
+      "id": "bass-line",
+      "type": "steps",
+      "x": -420,
+      "y": 350,
+      "params": {
+        "rate": 2,
+        "length": 8
+      },
+      "steps": [
+        0,
+        0,
+        3,
+        0,
+        2,
+        0,
+        4,
+        3,
+        0,
+        2,
+        3,
+        5,
+        7,
+        5,
+        4,
+        3
+      ]
+    },
+    {
+      "id": "bass",
+      "type": "saw",
+      "x": -270,
+      "y": 290,
+      "params": {
+        "freq": 55,
+        "gain": 0.9
+      }
+    },
+    {
+      "id": "bass-lp",
+      "type": "lowpass",
+      "x": -120,
+      "y": 290,
+      "params": {
+        "freq": 520,
+        "Q": 2
+      }
+    }
+  ],
+  "wires": [
+    {
+      "id": "w1",
+      "from": "hat-beat",
+      "to": "hat-noise",
+      "port": "gain"
+    },
+    {
+      "id": "w2",
+      "from": "hat-noise",
+      "to": "hat-hp",
+      "port": "input"
+    },
+    {
+      "id": "w3",
+      "from": "hat-hp",
+      "to": "out",
+      "port": "input"
+    },
+    {
+      "id": "w4",
+      "from": "snare-beat",
+      "to": "snare-noise",
+      "port": "gain"
+    },
+    {
+      "id": "w5",
+      "from": "snare-noise",
+      "to": "snare-bp",
+      "port": "input"
+    },
+    {
+      "id": "w6",
+      "from": "snare-bp",
+      "to": "out",
+      "port": "input"
+    },
+    {
+      "id": "w7",
+      "from": "wind-noise",
+      "to": "wind-bp",
+      "port": "input"
+    },
+    {
+      "id": "w8",
+      "from": "wind-lfo",
+      "to": "wind-bp",
+      "port": "freq"
+    },
+    {
+      "id": "w9",
+      "from": "wind-bp",
+      "to": "wind-space",
+      "port": "input"
+    },
+    {
+      "id": "w10",
+      "from": "wind-space",
+      "to": "out",
+      "port": "input"
+    },
+    {
+      "id": "w11",
+      "from": "bass-beat",
+      "to": "bass",
+      "port": "gain"
+    },
+    {
+      "id": "w12",
+      "from": "bass-line",
+      "to": "bass",
+      "port": "freq"
+    },
+    {
+      "id": "w13",
+      "from": "bass",
+      "to": "bass-lp",
+      "port": "input"
+    },
+    {
+      "id": "w14",
+      "from": "bass-lp",
+      "to": "out",
+      "port": "input"
+    }
+  ],
+  "groups": []
+}

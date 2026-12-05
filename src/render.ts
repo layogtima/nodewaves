@@ -9,6 +9,7 @@ import {
   findEntity,
   inspectorLayout,
   stepsGrid,
+  curveGrid,
   toScreen,
   type InspectorLayout,
   type InspectorRow,
@@ -22,7 +23,7 @@ import {
 } from './layout';
 import {
   formatParam,
-  MAX_DEGREE,
+  SCALES,
   nodeById,
   OUTPUT_ID,
   paramFraction,
@@ -524,6 +525,8 @@ export class Renderer {
         ctx.stroke();
       }
       this.text(String(e.count), e.x, e.y + 0.5, { size: 11, color: stroke });
+      // A named fold says what it holds underneath, like a caption.
+      if (e.group.name) this.text(e.group.name, e.x, e.y + NODE_R + 13, { size: 10, color: COLORS.dim, spacing: 1 });
     } else {
       drawGlyph(ctx, e.node.type, e.x, e.y, doomed ? COLORS.cut : familyColor(e.node.type));
     }
@@ -753,6 +756,10 @@ export class Renderer {
         this.drawSteps(L, row);
         return;
       }
+      if (row.kind === 'curve') {
+        this.drawCurve(L, row);
+        return;
+      }
       if (hot || (row.kind === 'member' && row.open)) {
         ctx.fillStyle = COLORS.faint;
         ctx.globalAlpha = hot ? 0.85 : 0.45;
@@ -774,6 +781,11 @@ export class Renderer {
       }
       if (row.kind === 'action') {
         this.text(row.label, L.x + L.w / 2, mid + 1, { size: 11, color: hot ? COLORS.mod : COLORS.dim });
+        return;
+      }
+      if (row.kind === 'scale') {
+        this.text('scale', L.x + 12, mid + 1, { size: 10, color: hot ? COLORS.line : COLORS.dim, align: 'left' });
+        this.text(SCALES[row.scale].label, L.x + L.w - 12, mid + 1, { size: 10, color: COLORS.line, align: 'right' });
         return;
       }
       if (row.kind === 'toggle') {
@@ -829,11 +841,12 @@ export class Renderer {
 
     // Faint lines at the root and each octave, so heights read as notes.
     ctx.fillStyle = COLORS.faint;
-    for (const degree of [0, 5, 10]) ctx.fillRect(g.x, g.y + g.h * (1 - degree / MAX_DEGREE) - 0.5, g.w, 1);
+    const octave = row.max / 2;
+    for (const degree of [0, octave, row.max]) ctx.fillRect(g.x, g.y + g.h * (1 - degree / row.max) - 0.5, g.w, 1);
 
     for (let i = 0; i < row.length; i++) {
       const x = g.x + i * g.cell;
-      const y = g.y + g.h * (1 - row.steps[i] / MAX_DEGREE);
+      const y = g.y + g.h * (1 - row.steps[i] / row.max);
       const on = i === playing;
       // A stem down to the floor and a bar at the note.
       ctx.fillStyle = COLORS.mod;
@@ -842,6 +855,44 @@ export class Renderer {
       ctx.globalAlpha = 1;
       ctx.fillStyle = on ? COLORS.line : COLORS.mod;
       ctx.fillRect(x + 1, y - 1.5, Math.max(1, g.cell - 2), 3);
+    }
+  }
+
+  /** A contour: its shape filled in below, with a line where the loop is playing now. */
+  private drawCurve(L: InspectorLayout, row: Extract<InspectorRow, { kind: 'curve' }>): void {
+    const { ctx } = this;
+    const g = curveGrid(L, row);
+    const n = row.curve.length;
+    // Points sit in the middle of their slice of the loop, and the shape wraps round.
+    const px = (i: number): number => g.x + ((i + 0.5) / n) * g.w;
+    const py = (v: number): number => g.y + g.h * (1 - v);
+    const edge = (row.curve[0] + row.curve[n - 1]) / 2;
+    ctx.fillStyle = COLORS.faint;
+    ctx.fillRect(g.x, g.y + g.h - 0.5, g.w, 1);
+    ctx.beginPath();
+    ctx.moveTo(g.x, g.y + g.h);
+    ctx.lineTo(g.x, py(edge));
+    for (let i = 0; i < n; i++) ctx.lineTo(px(i), py(row.curve[i]));
+    ctx.lineTo(g.x + g.w, py(edge));
+    ctx.lineTo(g.x + g.w, g.y + g.h);
+    ctx.closePath();
+    ctx.fillStyle = COLORS.mod;
+    ctx.globalAlpha = 0.2;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.moveTo(g.x, py(edge));
+    for (let i = 0; i < n; i++) ctx.lineTo(px(i), py(row.curve[i]));
+    ctx.lineTo(g.x + g.w, py(edge));
+    ctx.strokeStyle = COLORS.mod;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    if (this.engine.running) {
+      const phase = (((this.engine.time / row.time) % 1) + 1) % 1;
+      ctx.fillStyle = COLORS.line;
+      ctx.globalAlpha = 0.7;
+      ctx.fillRect(g.x + phase * g.w - 0.5, g.y, 1, g.h);
+      ctx.globalAlpha = 1;
     }
   }
 

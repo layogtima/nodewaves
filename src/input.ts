@@ -20,6 +20,7 @@ import {
   RING_R,
   rowAt,
   stepAt,
+  curvePointAt,
   toScreen,
   toWorld,
   wireGeoms,
@@ -27,10 +28,11 @@ import {
   type Entity,
   type InspectorLayout,
 } from './layout';
-import { nodeById, nudgeValue, PICKER_TYPES, snapParam, SPECS, sweepValue, type NodeType, type PatchNode } from './model';
+import { nodeById, nudgeValue, PICKER_TYPES, SCALE_IDS, SCALES, snapParam, SPECS, sweepValue, type NodeType, type ScaleId } from './model';
 import type { Store } from './store';
+import { parseSnippet, snippetOf, type Snippet } from './snippet';
 import type { Feature } from './tour';
-import { closePicker, type UI } from './ui';
+import { closePicker, toast, type UI } from './ui';
 
 /** What the active pointer is in the middle of doing. Screen points are px from the window centre. */
 type Action =
@@ -76,6 +78,8 @@ export function installInput(
       openPatches(): void;
       save(): void;
       toggleMute(): void;
+      toggleRecord(): void;
+      toggleShelf(): void;
     };
   },
 ): InputHandle {
@@ -154,7 +158,7 @@ export function installInput(
         cursor = 'pointer';
       } else if (hit) {
         ui.hover = { kind: 'row', index: hit.index };
-        cursor = hit.row.kind === 'param' ? 'ew-resize' : hit.row.kind === 'steps' ? 'crosshair' : 'pointer';
+        cursor = hit.row.kind === 'param' ? 'ew-resize' : hit.row.kind === 'steps' || hit.row.kind === 'curve' ? 'crosshair' : 'pointer';
       }
     } else if (!spaceHeld) {
       const hit = hitEntity(toWorld(ui.cam, sp));
@@ -238,16 +242,42 @@ export function installInput(
     }
   };
 
+  /** Moves a steps node on to the next scale (or back), keeping its tune as close as it can. */
+  const cycleScale = (id: string, from: ScaleId, dir: 1 | -1): void => {
+    const next = SCALE_IDS[(SCALE_IDS.indexOf(from) + dir + SCALE_IDS.length) % SCALE_IDS.length];
+    if (store.setScale(id, next)) toast(ui, `scale: ${SCALES[next].label}`);
+  };
+
   /** Drawing across a steps row sets each step the pointer passes to the note at its height. */
   const paint = (sp: Pt): void => {
     if (action.k !== 'paint') return;
     const id = action.id;
     const L = inspector();
-    const row = L?.rows.find((r) => r.kind === 'steps' && r.nodeId === id);
-    if (!L || row?.kind !== 'steps') return;
+    const row = L?.rows.find((r) => (r.kind === 'steps' || r.kind === 'curve') && r.nodeId === id);
+    if (!L || !row) return;
     // Walk the whole segment since the last event, so a fast stroke skips no steps.
     const from = action.last ?? sp;
     action.last = sp;
+    if (row.kind === 'curve') {
+      // Every point between where the stroke was and where it is now, along a straight line.
+      const a = curvePointAt(from, L, row);
+      const b = curvePointAt(sp, L, row);
+      const span = Math.abs(b.index - a.index);
+      let changed = false;
+      for (let i = 0; i <= span; i++) {
+        const t = span ? i / span : 1;
+        const index = a.index + Math.sign(b.index - a.index) * i;
+        const value = a.value + (b.value - a.value) * t;
+        if (!action.started) {
+          store.begin();
+          action.started = true;
+        }
+        changed = store.setCurvePoint(id, index, value) || changed;
+      }
+      if (changed) engine.setCurve(id, row.curve);
+      return;
+    }
+    if (row.kind !== 'steps') return;
     const hops = Math.max(1, Math.ceil(Math.hypot(sp.x - from.x, sp.y - from.y) / 5));
     let changed = false;
     for (let i = 1; i <= hops; i++) {
@@ -260,7 +290,7 @@ export function installInput(
       }
       changed = store.setStep(id, index, degree) || changed;
     }
-    if (changed) engine.setSteps(id, row.steps);
+    if (changed) engine.setSteps(id, row.steps, row.scale);
   };
 
   /** The chosen petal becomes the node and glides to where the picker opened; the rest fade. */
@@ -396,13 +426,15 @@ export function installInput(
       if (row?.kind === 'param') {
         ui.sweep = { id: row.nodeId, key: row.spec.key };
         action = { k: 'sweep', id: row.nodeId, key: row.spec.key, x: sp.x, y: sp.y, started: false, raw: row.value };
-      } else if (row?.kind === 'steps') {
+      } else if (row?.kind === 'steps' || row?.kind === 'curve') {
         action = { k: 'paint', id: row.nodeId, started: false, last: null };
         paint(sp);
       } else if (row?.kind === 'action') {
         store.shuffleSteps(row.nodeId);
       } else if (row?.kind === 'toggle') {
         store.setQuantize(row.nodeId, !row.on);
+      } else if (row?.kind === 'scale') {
+        cycleScale(row.nodeId, row.scale, 1);
       } else if (row?.kind === 'member') {
         action = { k: 'member', nodeId: row.nodeId, y0: sp.y, scroll0: ui.inspector.scroll, moved: false };
       }
@@ -694,7 +726,7 @@ export function installInput(
   };
 
   /** Rows the keyboard can land on. */
-  const focusable = (r: InspectorLayout['rows'][number]): boolean => r.kind !== 'steps';
+  const focusable = (r: InspectorLayout['rows'][number]): boolean => r.kind !== 'steps' && r.kind !== 'curve';
 
   const moveFocus = (dir: 1 | -1): void => {
     const sel = ui.inspector;
@@ -724,6 +756,10 @@ export function installInput(
       store.setQuantize(row.nodeId, dir > 0);
       return;
     }
+    if (row?.kind === 'scale') {
+      cycleScale(row.nodeId, row.scale, dir);
+      return;
+    }
     if (row?.kind !== 'param') return;
     const node = nodeById(store.patch, row.nodeId);
     if (!node) return;
@@ -738,6 +774,7 @@ export function installInput(
     const row = focusedRow();
     if (!row || !ui.inspector) return;
     if (row.kind === 'toggle') store.setQuantize(row.nodeId, !row.on);
+    else if (row.kind === 'scale') cycleScale(row.nodeId, row.scale, 1);
     else if (row.kind === 'action') store.shuffleSteps(row.nodeId);
     else if (row.kind === 'member') toggleMember(row.nodeId);
   };
@@ -751,19 +788,46 @@ export function installInput(
     store.end();
   };
 
-  let clipboard: PatchNode | null = null;
-  const copySelected = (): boolean => {
+  /**
+   * The last thing copied: a node, or a fold with all it holds and the wires
+   * inside it. It outlives switching patches, so a part built in one patch can
+   * be pasted into another; it also goes on the system clipboard as text, so
+   * another tab (or a message to a friend) can take it.
+   */
+  let clipboard: Snippet | null = null;
+  const copySelected = (quiet = false): boolean => {
     const ent = selectedEntity();
-    if (ent?.kind !== 'node' || ent.node.type === 'output') return false;
-    clipboard = structuredClone(ent.node);
+    if (!ent) return false;
+    const snippet = snippetOf(store.patch, ent.kind, ent.id);
+    if (!snippet) return false;
+    clipboard = snippet;
+    // Say so: copying shows nothing on the canvas otherwise.
+    const fold = snippet.groups.find((g) => !g.group);
+    if (!quiet) toast(ui, fold ? `copied ${fold.name ?? 'fold'} (${snippet.nodes.length} nodes): paste it here or in another patch` : `copied ${snippet.nodes[0].type}`);
+    void navigator.clipboard?.writeText(JSON.stringify(snippet)).catch(() => {});
     return true;
   };
-  const pasteAt = (p: Pt): void => {
-    if (!clipboard || !can(clipboard.type)) return;
-    const node = store.addCopy(clipboard, p.x, p.y);
-    const ent = node && entities(store.patch).find((e) => e.id === node.id);
+  const pasteAt = (p: Pt, snippet: Snippet | null = clipboard): void => {
+    // During the tour, only what has been unlocked so far.
+    if (!snippet || !snippet.nodes.every((n) => can(n.type)) || (snippet.groups.length && !can('group'))) return;
+    const top = store.insertSnippet(snippet, p.x, p.y);
+    const ent = top && entities(store.patch).find((e) => e.id === top.id);
     if (ent) selectEntity(ent);
   };
+  const pastePoint = (): Pt => (lastPointer ? toWorld(ui.cam, lastPointer) : toWorld(ui.cam, { x: 40, y: 40 }));
+  // Cmd/Ctrl+V lets the browser's paste through first, which carries what another tab copied; if
+  // none arrives (some browsers only paste into text fields), the copy held here is used instead.
+  let pendingPaste: ReturnType<typeof setTimeout> | null = null;
+  window.addEventListener('paste', (e) => {
+    if (typing(e.target) || opts.keys?.modalOpen()) return;
+    const from = parseSnippet(e.clipboardData?.getData('text/plain') ?? '');
+    if (pendingPaste) clearTimeout(pendingPaste);
+    pendingPaste = null;
+    if (!from && !clipboard) return;
+    e.preventDefault();
+    if (from) clipboard = from;
+    pasteAt(pastePoint());
+  });
 
   /** Cycles the highlighted petal while the picker is open. */
   const cyclePetal = (dir: 1 | -1): void => {
@@ -791,11 +855,17 @@ export function installInput(
         else store.undo();
       } else if (key === 'y') store.redo();
       else if (key === 'd') {
-        if (copySelected() && clipboard) pasteAt({ x: clipboard.x + 48, y: clipboard.y + 48 });
+        const ent = selectedEntity();
+        if (ent && copySelected(true)) pasteAt({ x: ent.x + 48, y: ent.y + 48 });
       } else if (key === 'c') handled = copySelected();
       else if (key === 'v') {
-        handled = clipboard !== null;
-        pasteAt(lastPointer ? toWorld(ui.cam, lastPointer) : toWorld(ui.cam, { x: 40, y: 40 }));
+        // Not handled here: the paste event comes next. Wait briefly for it.
+        handled = false;
+        if (pendingPaste) clearTimeout(pendingPaste);
+        pendingPaste = setTimeout(() => {
+          pendingPaste = null;
+          pasteAt(pastePoint());
+        }, 80);
       } else if (key === 's') opts.keys?.save();
       else if (key === 'o') opts.keys?.openPatches();
       else if (key === ',') opts.keys?.openSettings(false);
@@ -868,6 +938,10 @@ export function installInput(
       ui.cam = zoomAt(ui.cam, aim(), 0.8);
     } else if (key === 'm') {
       opts.keys?.toggleMute();
+    } else if (key === 'r') {
+      opts.keys?.toggleRecord();
+    } else if (key === 'i') {
+      opts.keys?.toggleShelf();
     } else if (key === '?' || key === '/') {
       opts.keys?.openSettings(true);
     } else if (key === 'escape') {

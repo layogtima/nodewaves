@@ -12,6 +12,7 @@ import {
   noteName,
   OUTPUT_ID,
   paramFraction,
+  snapFraction,
   snapNote,
   snapParam,
   snapRate,
@@ -260,7 +261,7 @@ describe('validatePatch', () => {
 
 describe('steps', () => {
   it('maps scale degrees to semitones of the pentatonic scale', () => {
-    expect([0, 1, 2, 3, 4, 5, 10].map(degreeSemitones)).toEqual([0, 3, 5, 7, 10, 12, 24]);
+    expect([0, 1, 2, 3, 4, 5, 10].map((d) => degreeSemitones(d))).toEqual([0, 3, 5, 7, 10, 12, 24]);
   });
   it('sends pitch as a fraction of the root, so an oscillator tracks it', () => {
     expect(degreeOffset(0)).toBe(0); // root: pitch unchanged
@@ -282,6 +283,23 @@ describe('steps', () => {
     expect(node.steps).toHaveLength(16);
     expect(node.steps!.slice(0, 4)).toEqual([3, 10, 0, 2]);
     expect(node.params.length).toBe(4);
+  });
+});
+
+describe('pulse shift', () => {
+  const shift = SPECS.pulse.params.find((p) => p.key === 'shift')!;
+  it('snaps to eighths and thirds of a beat, wrapping past the last', () => {
+    expect(snapFraction(0.48)).toBe(0.5);
+    expect(snapFraction(0.3)).toBeCloseTo(1 / 3, 9);
+    expect(snapFraction(0.97)).toBe(0);
+    expect(snapParam(shift, 0.26, false)).toBe(0.25);
+    expect(snapParam(shift, 0.26, true)).toBe(0.26);
+  });
+  it('steps through the fractions with the keyboard, and reads as one', () => {
+    expect(nudgeValue(shift, 0, 1, false, false)).toBe(1 / 8);
+    expect(nudgeValue(shift, 0, -1, false, false)).toBe(7 / 8);
+    expect(formatParam(shift, 0.5)).toBe('1/2');
+    expect(formatParam(shift, 2 / 3)).toBe('2/3');
   });
 });
 

@@ -638,7 +638,7 @@ try {
     canvas: window.__nodewaves && document.querySelector('meta[name=theme-color]').content,
     saved: JSON.parse(localStorage.getItem('nodewaves.settings.v1')).theme,
   }));
-  check('choosing a theme repaints the page and is remembered', kiwi.bg === 'rgb(0, 0, 0)' && kiwi.canvas === '#000000' && kiwi.saved === 'electric-kiwi', JSON.stringify(kiwi));
+  check('choosing a theme repaints the page and is remembered', kiwi.bg === 'rgb(204, 255, 0)' && kiwi.canvas.toLowerCase() === '#ccff00' && kiwi.saved === 'electric-kiwi', JSON.stringify(kiwi));
   await settle(250);
   await shot('20-theme-kiwi');
   await page.locator('#settings-modal .swatch[title="burnt sienna"]').click();
@@ -648,6 +648,217 @@ try {
   await shot('21-theme-sienna');
   await page.click('#settings');
   await page.locator('#settings-modal .swatch[title="night"]').click();
+  await page.keyboard.press('Escape');
+
+  // 16e. Recording: what the patch makes, to an MP3 (or a WAV), whatever the volume or mute.
+  await page.evaluate(() => {
+    const { store, engine, settings } = window.__nodewaves;
+    settings.volume = 1;
+    engine.setVolume(1);
+    store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 0.5 } }], wires: [], groups: [] });
+    const n = store.addNode('sine', -200, 0);
+    store.connect(n.id, 'out', 'input');
+  });
+  await settle(300);
+  const decodeFile = (bytes) =>
+    page.evaluate(async (b64) => {
+      const buf = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer;
+      const audio = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(buf);
+      const d = audio.getChannelData(0);
+      let sq = 0;
+      for (const v of d) sq += v * v;
+      return { seconds: audio.duration, rms: Math.sqrt(sq / d.length) };
+    }, bytes.toString('base64'));
+  await page.click('#record');
+  await settle(60);
+  check('the record button starts recording and shows the time', await page.locator('#record.recording').count() === 1 && (await page.locator('#record-time.on').count()) === 1);
+  await page.waitForTimeout(2000);
+  await shot('22-recording');
+  const [mp3Download] = await Promise.all([page.waitForEvent('download'), page.click('#record')]);
+  const mp3 = readFileSync(await mp3Download.path());
+  const mp3Sync = (mp3[0] === 0xff && (mp3[1] & 0xe0) === 0xe0) || mp3.subarray(0, 3).toString() === 'ID3';
+  const mp3Heard = await decodeFile(mp3);
+  check('stopping saves an MP3 of what played', mp3Download.suggestedFilename().endsWith('.mp3') && mp3Sync && mp3Heard.seconds > 1.6 && mp3Heard.seconds < 2.8 && mp3Heard.rms > 0.02, `${mp3Download.suggestedFilename()}, ${mp3.length} bytes, ${mp3Heard.seconds.toFixed(2)}s, rms ${mp3Heard.rms.toFixed(3)}`);
+  await page.click('#settings');
+  await page.locator('#settings-modal').getByRole('button', { name: 'wav', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await settle(260);
+  await page.keyboard.press('m');
+  await page.keyboard.press('r');
+  await page.waitForTimeout(1500);
+  const [wavDownload] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('r')]);
+  const wav = readFileSync(await wavDownload.path());
+  const wavHeard = await decodeFile(wav);
+  await page.keyboard.press('m');
+  check('R records too, as a WAV when chosen, and muting does not silence the recording', wavDownload.suggestedFilename().endsWith('.wav') && wav.subarray(0, 4).toString() === 'RIFF' && wavHeard.rms > 0.02, `${wavDownload.suggestedFilename()}, ${wavHeard.seconds.toFixed(2)}s, rms ${wavHeard.rms.toFixed(3)}`);
+  await page.click('#settings');
+  await page.locator('#settings-modal').getByRole('button', { name: 'mp3', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await settle(260);
+
+  // 16f. Tracing: drop a sound, get a sketch of it made from nodewaves parts.
+  await page.evaluate(async () => {
+    const sr = 44100;
+    const secs = 8.5;
+    const ctx = new OfflineAudioContext(1, sr * secs, sr);
+    const notes = [57, 60, 62, 64, 67, 64, 62, 60]; // A C D E G E D C, two a second
+    for (let b = 0; b < secs * 2; b++) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = 440 * 2 ** ((notes[b % 8] - 69) / 12);
+      const g = ctx.createGain();
+      const t = b / 2;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.4, t + 0.003);
+      g.gain.setTargetAtTime(0, t + 0.003, 0.12);
+      o.connect(g).connect(ctx.destination);
+      o.start(t);
+      o.stop(t + 0.5);
+    }
+    const d = (await ctx.startRendering()).getChannelData(0);
+    const ab = new ArrayBuffer(44 + d.length * 2);
+    const v = new DataView(ab);
+    const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); v.setUint32(4, 36 + d.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
+    v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, d.length * 2, true);
+    d.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
+    const dt = new DataTransfer();
+    dt.items.add(new File([ab], 'test-tune.wav', { type: 'audio/wav' }));
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  check('dropping a sound starts tracing it', (await page.locator('#trace').isVisible()) && (await page.textContent('#trace')).includes('tracing'));
+  await page.waitForFunction(() => window.__nodewaves.library.current?.name.startsWith('trace of'), null, { timeout: 20000 });
+  await settle(700);
+  const sketch = await page.evaluate(() => {
+    const { store } = window.__nodewaves;
+    const p = store.patch;
+    const steps = p.nodes.find((n) => n.type === 'steps');
+    const osc = steps && p.wires.find((w) => w.from === steps.id && w.port === 'freq');
+    return { types: p.nodes.map((n) => n.type), rate: steps?.params.rate, wired: !!osc, oscType: osc && p.nodes.find((n) => n.id === osc.to)?.type };
+  });
+  check('it opens a sketch: a melody on steps driving an oscillator, at the right tempo', sketch.wired && sketch.rate === 2 && sketch.oscType === 'saw', JSON.stringify(sketch));
+  check('the comparison card names the original', (await page.textContent('#trace h3')).includes('traced from test tune'));
+  await shot('23-traced');
+  await page.locator('#trace .chip', { hasText: 'original' }).click();
+  await page.waitForTimeout(300);
+  // The original is plucked notes; take the loudest of several readings, not one that may land between notes.
+  const original = { playing: false, out: 0 };
+  for (let i = 0; i < 8; i++) {
+    await page.waitForTimeout(70);
+    const r = await page.evaluate(() => ({ playing: window.__nodewaves.engine.referencePlaying, out: window.__nodewaves.engine.finalLevel().rms }));
+    original.playing = r.playing;
+    original.out = Math.max(original.out, r.out);
+  }
+  check('original plays the dropped sound in place of the patch', original.playing && original.out > 0.01, JSON.stringify(original));
+  await page.locator('#trace .chip', { hasText: 'sketch' }).click();
+  check('sketch goes back to the patch', !(await page.evaluate(() => window.__nodewaves.engine.referencePlaying)));
+  // Tuning by ear starts by itself; wait for it to finish and say how close it got.
+  await page.waitForFunction(() => /tuned by ear|already about|left as you made it/.test(document.querySelector('#trace .trace-tune p')?.textContent ?? ''), null, { timeout: 120000 });
+  const tuned = await page.evaluate(() => ({ line: document.querySelector('#trace .trace-tune p').textContent, report: window.__nodewaves.lastTune, canUndo: window.__nodewaves.store.canUndo }));
+  check('the sketch is tuned by ear, never ending further away, and the tuning can be undone', tuned.report.after <= tuned.report.before && (!tuned.line.startsWith('tuned') || tuned.canUndo), `${tuned.line} · ${tuned.report.renders} renders`);
+  await page.locator('#trace .sheet-x').click();
+  check('and × closes the comparison', await page.locator('#trace').isHidden());
+
+  // 16g. The noise recipes example sounds.
+  await page.click('#patches');
+  await settle(300);
+  await page.locator('#patches-modal .orb-item', { hasText: 'noise garden' }).locator('.orb').click();
+  await page.waitForTimeout(1200);
+  const noisy = await page.evaluate(() => ({ nodes: window.__nodewaves.store.patch.nodes.length, level: window.__nodewaves.engine.level('out') }));
+  check('noise garden opens and plays', noisy.nodes === 15 && noisy.level > 0.02, JSON.stringify(noisy));
+  await shot('24-noise-garden');
+
+  // 16g'. The instrument shelf: an instrument lands in the open patch as a fold, wired and playing.
+  const beforeShelf = await state();
+  await page.click('#shelf');
+  await settle(500);
+  check('the shelf slides out beside the canvas, not as a modal', (await page.locator('#shelf-list.open .shelf-item').count()) >= 12 && !(await page.locator('#patches-modal').isVisible()));
+  await page.locator('#shelf-list .shelf-item', { hasText: 'kick' }).click();
+  await page.waitForTimeout(900);
+  const shelved = await state();
+  const kickFold = await page.evaluate(() => {
+    const { store, ui } = window.__nodewaves;
+    return { id: ui.inspector?.id, name: store.patch.groups.find((g) => g.id === ui.inspector?.id)?.name };
+  });
+  check(
+    'a shelf instrument arrives as a named fold, wired to the speaker, and plays',
+    shelved.nodes === beforeShelf.nodes + 2 && shelved.groups === beforeShelf.groups + 1 && shelved.wires === beforeShelf.wires + 3 && kickFold.name === 'kick' && shelved.level > 0.02,
+    JSON.stringify({ ...kickFold, nodes: shelved.nodes, level: shelved.level }),
+  );
+  await shot('24b-shelf');
+  // Keeping the selected fold puts it on the shelf under "yours", saved in the browser.
+  await page.click('#shelf-list .shelf-keep');
+  await page.fill('#shelf-list .shelf-input', 'thud');
+  await page.press('#shelf-list .shelf-input', 'Enter');
+  await settle(300);
+  const keptNow = await page.evaluate(() => ({
+    saved: JSON.parse(localStorage.getItem('nodewaves.shelf') ?? '[]').map((k) => k.name),
+    fold: window.__nodewaves.store.patch.groups.find((g) => g.id === window.__nodewaves.ui.inspector?.id)?.name,
+  }));
+  check('a fold can be kept on the shelf under a name', keptNow.saved.join() === 'thud' && keptNow.fold === 'thud' && (await page.locator('#shelf-list .shelf-row', { hasText: 'thud' }).count()) === 1, JSON.stringify(keptNow));
+  await page.locator('#shelf-list .shelf-row', { hasText: 'thud' }).locator('.shelf-item').click();
+  await settle(300);
+  check('and added again from there', (await state()).groups === shelved.groups + 1);
+  await page.keyboard.press('Meta+z');
+  await shot('24c-shelf-yours');
+  await page.keyboard.press('Escape');
+  await settle(300);
+  check('Esc puts the shelf away', (await page.locator('#shelf-list.open').count()) === 0);
+
+  // 16g''. A fold copies whole, and pastes into another patch with its inside wired the same.
+  await page.evaluate((id) => {
+    window.__nodewaves.ui.inspector = { kind: 'group', id, open: null, scroll: 0, focus: null };
+  }, kickFold.id);
+  await page.keyboard.press('Meta+c');
+  await page.click('#patches');
+  await settle(300);
+  await page.click('#patches-modal .orb-new');
+  await settle(300);
+  await page.mouse.move(CX + 120, CY);
+  await page.keyboard.press('Meta+v');
+  await page.waitForTimeout(250);
+  let pasted = await state();
+  check('a copied fold pastes into another patch, inside and all', pasted.nodes === 3 && pasted.groups === 1 && pasted.wires === 2, JSON.stringify(pasted));
+  await page.keyboard.press('Meta+v');
+  await page.waitForTimeout(250);
+  pasted = await state();
+  check('and again, as a fresh copy', pasted.nodes === 5 && pasted.groups === 2 && pasted.wires === 4, JSON.stringify(pasted));
+  await page.keyboard.press('Meta+z');
+  check('each paste is one undo step', (await state()).groups === 1);
+
+  // 16h. Contour: a drawn shape, looping, opens a noise and closes it again.
+  await page.evaluate(() => {
+    const { store } = window.__nodewaves;
+    store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 0.5 } }], wires: [], groups: [] });
+    const shape = store.addNode('contour', -200, 0);
+    const noise = store.addNode('noise', -100, 120);
+    store.setParam(shape.id, 'time', 1);
+    store.setParam(noise.id, 'gain', 1);
+    store.connect(shape.id, noise.id, 'gain');
+    store.connect(noise.id, 'out', 'input');
+  });
+  const swell = [];
+  for (let i = 0; i < 14; i++) {
+    await page.waitForTimeout(90);
+    swell.push(await page.evaluate(() => window.__nodewaves.engine.level('out')));
+  }
+  check('a contour swells a noise up and down over its loop', Math.max(...swell) > 0.2 && Math.min(...swell) < Math.max(...swell) * 0.4, swell.map((v) => v.toFixed(2)).join(' '));
+  const contourAt = await page.evaluate(() => {
+    const n = window.__nodewaves.store.patch.nodes.find((x) => x.type === 'contour');
+    return window.__nodewaves.at(n.x, n.y);
+  });
+  await page.mouse.click(contourAt.x, contourAt.y);
+  await settle(200);
+  const from = await page.evaluate(() => window.__nodewaves.curvePoint(0.02, 0.2));
+  const to = await page.evaluate(() => window.__nodewaves.curvePoint(0.98, 0.2));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i++) await page.mouse.move(from.x + ((to.x - from.x) * i) / 12, from.y);
+  await page.mouse.up();
+  const drawn = await page.evaluate(() => window.__nodewaves.store.patch.nodes.find((x) => x.type === 'contour').curve);
+  check('one stroke across a contour redraws its shape', drawn.every((v) => Math.abs(v - 0.2) < 0.06), drawn.slice(0, 6).join(' '));
+  await shot('25-contour');
   await page.keyboard.press('Escape');
 
   // 16b. The speaker guard.
@@ -691,6 +902,8 @@ try {
     engine.setVolume(1);
     store.load({ version: 1, nodes: [{ id: 'out', type: 'output', x: 0, y: 0, params: { gain: 0.5 } }], wires: [], groups: [] });
     const st = store.addNode('steps', -200, 0);
+    // Never degree 0, which sends exactly nothing: every step is a constant offset.
+    for (let i = 0; i < 16; i++) store.setStep(st.id, i, 5);
     store.connect(st.id, 'out', 'input');
   });
   await page.waitForTimeout(1500);

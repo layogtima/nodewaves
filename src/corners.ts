@@ -7,8 +7,12 @@
 //   bottom right  frame-the-patch when some of it is off screen; the X while a node is held or selected
 
 import type { AudioEngine } from './audio';
+import type { Recorder } from './recorder';
 import { allVisible, entities, wireGeoms } from './layout';
-import type { Library } from './library';
+import { INSTRUMENTS, loadKept, saveKept, shelfPreview } from './instruments';
+import { browserStorage, type Library } from './library';
+import { snippetOf, type Snippet } from './snippet';
+import type { Comparison } from './match';
 import { OUTPUT_ID, SPECS, type NodeType, type Patch } from './model';
 import { COLORS, familyColor } from './render';
 import type { Settings } from './settings';
@@ -16,13 +20,15 @@ import type { Store } from './store';
 import { drawDemo } from './demos';
 import { THEMES, themeById } from './themes';
 import { LESSONS, type Advance, type Feature, type Tour } from './tour';
-import type { UI } from './ui';
+import { toast, type UI } from './ui';
 
 /** What the corners ask the rest of the app to do. */
 export interface Session {
   newPatch(): void;
   openPatch(id: string): void;
   openExample(index: number): void;
+  /** Adds an instrument from the shelf to the open patch, wired to the speaker. */
+  placeInstrument(snippet: Snippet, name: string): void;
   openFile(file: File): void;
   download(): void;
   rename(name: string): void;
@@ -31,6 +37,13 @@ export interface Session {
   skipTour(): void;
   /** Plays again after the speaker guard cut the sound; `quieter` also lowers the volume. */
   resumeSound(quieter: boolean): void;
+  /** A traced sound: hear the original instead of the patch, or the patch again. */
+  playOriginal(): void;
+  playSketch(): void;
+  closeTrace(): void;
+  /** Tunes the open sketch by ear against its original. */
+  tuneTrace(): void;
+  toggleRecord(): void;
   /** A setting was changed in the modal; apply and save it. */
   settingsChanged(): void;
   panelOpened(name: PanelName): void;
@@ -45,13 +58,29 @@ export interface Corners {
   /** Closes the open modal. Returns true if there was one. */
   close(): boolean;
   isOpen(): boolean;
+  /** Slides the instrument shelf out, or away. */
+  toggleShelf(): void;
   /** Shows that a lesson was finished and what it handed out. */
   celebrate(advance: Advance): void;
   /** Redraws the lesson card, and settings if open (after skip or restart). */
   refreshTour(): void;
   /** Shows or hides the speaker guard's notice to match its state. */
   refreshGuard(): void;
+  /** Updates the record button after the recorder changes state. */
+  refreshRecord(): void;
+  /** Shows the trace card: working on a sound, ready to compare, or gone (null). */
+  showTrace(state: TraceCard | null): void;
+  /** Updates the trace card's tuning line without redrawing the rest. */
+  showTuning(state: Tuning): void;
 }
+
+export type TraceCard = { state: 'working'; name: string } | { state: 'ready'; name: string; note: string | null };
+
+/** Where tuning a sketch by ear has got to. Closeness is 0..100. */
+export type Tuning =
+  | { state: 'idle' }
+  | { state: 'running'; progress: number; close: number }
+  | { state: 'done'; from: number; to: number; outcome: 'applied' | 'no-better' | 'edited'; compare?: Comparison };
 
 export type PanelName = 'patches' | 'settings';
 
@@ -84,6 +113,8 @@ const KEYS: [string, string][] = [
   ['Backspace', 'delete'],
   [`${MOD}+Z`, 'undo (Shift: redo)'],
   ['M', 'mute everything'],
+  ['R', 'record, and stop'],
+  ['I', 'instruments: the shelf'],
   ['Space+drag', 'pan with the mouse'],
   [`${MOD}+O  ${MOD}+,`, 'patches, settings'],
   ['Esc', 'close'],
@@ -154,6 +185,7 @@ export function drawThumb(canvas: HTMLCanvasElement, patch: Patch, size = 72): v
 export function installCorners(deps: {
   store: Store;
   engine: AudioEngine;
+  recorder: Recorder;
   ui: UI;
   tour: Tour;
   library: Library;
@@ -162,10 +194,12 @@ export function installCorners(deps: {
   canvas: HTMLCanvasElement;
   examples: { name: string; patch: Patch }[];
 }): Corners {
-  const { store, engine, ui, tour, library, settings, session, examples } = deps;
+  const { store, engine, recorder, ui, tour, library, settings, session, examples } = deps;
   const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
   const patchesBtn = $<HTMLButtonElement>('patches');
+  const shelfBtn = $<HTMLButtonElement>('shelf');
+  const shelfEl = $<HTMLElement>('shelf-list');
   const nameBtn = $<HTMLButtonElement>('patch-name');
   const settingsBtn = $<HTMLButtonElement>('settings');
   const undoBtn = $<HTMLButtonElement>('undo');
@@ -175,6 +209,9 @@ export function installCorners(deps: {
   const lessonEl = $<HTMLElement>('lesson');
   const fileInput = $<HTMLInputElement>('file');
   const guardEl = $<HTMLElement>('guard');
+  const recordBtn = $<HTMLButtonElement>('record');
+  const recordTime = $<HTMLElement>('record-time');
+  const traceEl = $<HTMLElement>('trace');
   const modals: Record<PanelName, { dialog: HTMLDialogElement; button: HTMLButtonElement; render: (showKeys: boolean) => void }> = {
     patches: { dialog: $('patches-modal'), button: patchesBtn, render: () => renderPatches() },
     settings: { dialog: $('settings-modal'), button: settingsBtn, render: (k) => renderSettings(k) },
@@ -247,7 +284,7 @@ export function installCorners(deps: {
 
   // A click on a corner tool should not keep the keyboard: Enter and Space belong
   // to the board. Tabbing to the tools still works.
-  for (const b of [patchesBtn, nameBtn, settingsBtn, undoBtn, redoBtn, fitBtn, trashBtn]) {
+  for (const b of [patchesBtn, shelfBtn, nameBtn, settingsBtn, undoBtn, redoBtn, fitBtn, trashBtn, recordBtn]) {
     b.addEventListener('mousedown', (e) => e.preventDefault());
   }
 
@@ -402,7 +439,7 @@ export function installCorners(deps: {
       el('span', 'sep', '·'),
       button('download', 'link', () => session.download()),
       el('span', 'sep', '·'),
-      el('span', '', 'patches save themselves'),
+      el('span', '', 'drop a sound anywhere to trace it'),
     );
     sheet.append(foot);
     dialog.replaceChildren(sheet);
@@ -496,7 +533,20 @@ export function installCorners(deps: {
     for (const [k, what] of KEYS) grid.append(el('kbd', '', k), el('span', '', what));
     keys.append(summary, grid);
 
-    sheet.append(volRow, themeRow, chips, guardRow(), tourRow, keys, credits());
+    const recRow = el('div', 's-row');
+    const recChips = el('div', 'chips');
+    for (const format of ['mp3', 'wav'] as const) {
+      const b = button(format, 'chip', () => {
+        settings.recordFormat = format;
+        for (const other of recChips.children) other.setAttribute('aria-pressed', String(other === b));
+        session.settingsChanged();
+      });
+      b.setAttribute('aria-pressed', String(settings.recordFormat === format));
+      recChips.append(b);
+    }
+    recRow.append(el('span', 's-label', 'record'), recChips, el('span', 's-status', 'what R and the dot save'));
+
+    sheet.append(volRow, themeRow, chips, guardRow(), recRow, tourRow, keys, credits());
     dialog.replaceChildren(sheet);
   }
 
@@ -596,7 +646,9 @@ export function installCorners(deps: {
         link('https://playwright.dev', 'Playwright'),
         ' and ',
         link('https://developers.cloudflare.com/cf/', 'Cloudflare cf'),
-        '.',
+        '. MP3s are encoded by ',
+        link('https://lame.sourceforge.io', 'LAME'),
+        ' (as lamejs, LGPL).',
       ),
       para('Set in ', link('./licenses/ZenDots-OFL.txt', 'Zen Dots'), ' by The Dots Project Authors (SIL OFL). Theme palettes from Figma.'),
       para('nodewaves is free software under the ', link('https://www.gnu.org/licenses/gpl-3.0.html', 'GNU GPL v3'), '.'),
@@ -655,6 +707,7 @@ export function installCorners(deps: {
     cheer = { until: performance.now() + (advance.finished ? FINALE_MS : CHEER_MS), finale: advance.finished };
     if (advance.unlocked.includes('undo')) freshTools.add(undoBtn);
     if (advance.unlocked.includes('library')) freshTools.add(patchesBtn);
+    if (advance.unlocked.includes('library') || advance.unlocked.includes('group')) freshTools.add(shelfBtn);
     renderLesson();
     window.clearTimeout(cheerTimer);
     cheerTimer = window.setTimeout(renderLesson, (advance.finished ? FINALE_MS : CHEER_MS) + 20);
@@ -701,6 +754,267 @@ export function installCorners(deps: {
     if (row.childElementCount) guardEl.append(row);
   }
 
+  // --- recording -------------------------------------------------------------------
+
+  recordBtn.addEventListener('click', () => session.toggleRecord());
+
+  function refreshRecord(): void {
+    const s = recorder.state;
+    recordBtn.classList.toggle('recording', s === 'recording');
+    recordBtn.classList.toggle('saving', s === 'saving');
+    recordBtn.setAttribute('aria-pressed', String(s === 'recording'));
+    recordBtn.setAttribute('aria-label', s === 'recording' ? 'Stop recording' : 'Record');
+    recordBtn.title = s === 'recording' ? 'Stop and save (R)' : `Record what you hear as ${settings.recordFormat} (R)`;
+    recordTime.classList.toggle('on', s !== 'idle');
+    if (s === 'saving') recordTime.textContent = 'saving…';
+  }
+
+  let shownTime = '';
+  function tickRecord(): void {
+    if (recorder.state !== 'recording') return;
+    const t = Math.floor(recorder.elapsed);
+    const label = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+    if (label !== shownTime) {
+      shownTime = label;
+      recordTime.textContent = label;
+    }
+  }
+
+  // --- the trace card ------------------------------------------------------------------
+
+  let hearing: 'original' | 'sketch' = 'sketch';
+  let tuneLine: HTMLElement | null = null;
+  let tuneBar: HTMLElement | null = null;
+  let tuneButton: HTMLButtonElement | null = null;
+  let compareEl: HTMLElement | null = null;
+
+  function showTrace(card: TraceCard | null): void {
+    traceEl.replaceChildren();
+    traceEl.hidden = card === null;
+    tuneLine = tuneBar = tuneButton = compareEl = null;
+    if (!card) {
+      hearing = 'sketch';
+      return;
+    }
+    if (card.state === 'working') {
+      traceEl.classList.add('working');
+      traceEl.append(
+        el('h3', '', `tracing ${card.name}…`),
+        el('p', '', 'Listening for its tempo, key, melody, bass, tone and space.'),
+      );
+      return;
+    }
+    traceEl.classList.remove('working');
+    const head = el('div', 'trace-head');
+    const x = button('×', 'sheet-x', () => session.closeTrace());
+    x.setAttribute('aria-label', 'Close the comparison');
+    head.append(el('h3', '', `traced from ${card.name}`), x);
+    traceEl.append(head);
+    if (card.note) traceEl.append(el('p', '', card.note));
+    const row = el('div', 'chips');
+    const hear = (which: 'original' | 'sketch'): void => {
+      hearing = which;
+      original.setAttribute('aria-pressed', String(which === 'original'));
+      sketch.setAttribute('aria-pressed', String(which === 'sketch'));
+    };
+    const original = button('original', 'chip', () => {
+      session.playOriginal();
+      hear('original');
+    });
+    const sketch = button('sketch', 'chip', () => {
+      session.playSketch();
+      hear('sketch');
+    });
+    hear(hearing);
+    row.append(el('span', 'trace-label', 'hear'), original, sketch);
+    traceEl.append(row);
+    const tune = el('div', 'trace-tune');
+    tuneLine = el('p', '', '');
+    tuneBar = el('div', 'trace-bar');
+    tuneBar.append(el('span', '', ''));
+    tuneButton = button('tune by ear', 'chip', () => session.tuneTrace());
+    tuneButton.title = 'Play the sketch silently, compare it with the original, and nudge its knobs until it sounds closer';
+    tune.append(tuneLine, tuneButton);
+    compareEl = el('div', 'trace-compare');
+    compareEl.hidden = true;
+    traceEl.append(tuneBar, tune, compareEl);
+    showTuning({ state: 'idle' });
+  }
+
+  /** The original and the sketch, band by band from the lows up, with the biggest differences in words. */
+  function showCompare(c: Comparison | undefined): void {
+    if (!compareEl) return;
+    compareEl.replaceChildren();
+    compareEl.hidden = !c;
+    if (!c) return;
+    const chart = el('div', 'bands');
+    chart.setAttribute('role', 'img');
+    chart.setAttribute('aria-label', `Original and sketch, band by band: ${c.bands.map((b) => `${b.name} ${Math.round(b.original)} and ${Math.round(b.sketch)} dB`).join(', ')}`);
+    // Bars show each band against its sound's loudest, over 36 dB.
+    const height = (db: number): string => `${Math.round(Math.max(0.04, 1 + db / 36) * 100)}%`;
+    for (const b of c.bands) {
+      const col = el('div', 'band');
+      const bars = el('div', 'bars');
+      const o = el('span', 'o', '');
+      const k = el('span', 's', '');
+      o.style.height = height(b.original);
+      k.style.height = height(b.sketch);
+      bars.append(o, k);
+      col.append(bars, el('span', 'name', b.name));
+      chart.append(col);
+    }
+    const legend = el('p', 'legend', '');
+    legend.append(el('span', 'key o', ''), document.createTextNode(' original  '), el('span', 'key s', ''), document.createTextNode(' sketch'));
+    compareEl.append(chart, legend);
+    if (c.notes.length) compareEl.append(el('p', 'notes', `Furthest apart: ${c.notes.join('; ')}.`));
+  }
+
+  function showTuning(t: Tuning): void {
+    if (!tuneLine || !tuneBar || !tuneButton) return;
+    showCompare(t.state === 'done' ? t.compare : undefined);
+    tuneBar.hidden = t.state !== 'running';
+    tuneButton.hidden = t.state === 'running';
+    if (t.state === 'running') {
+      tuneLine.textContent = 'tuning by ear…';
+      (tuneBar.firstElementChild as HTMLElement).style.width = `${Math.round(t.progress * 100)}%`;
+    } else if (t.state === 'idle') {
+      tuneLine.textContent = 'Not tuned yet.';
+      tuneButton.textContent = 'tune by ear';
+    } else {
+      tuneButton.textContent = 'tune again';
+      tuneLine.textContent =
+        t.outcome === 'applied'
+          ? 'tuned by ear · undo hears the first guess'
+          : t.outcome === 'edited'
+            ? 'found a closer mix, but you had changed the patch, so it is left as you made it'
+            : 'already about as close as these parts get';
+    }
+  }
+
+  // --- the shelf: instruments, sliding out under the menu ---------------------
+
+  let kept = loadKept(browserStorage());
+  let shelfOpen = false;
+  let naming = false;
+  let keepBtn: HTMLButtonElement | null = null;
+  const selectedFold = (): string | null => (ui.inspector?.kind === 'group' && store.patch.groups.some((g) => g.id === ui.inspector?.id) ? ui.inspector.id : null);
+
+  function renderShelf(): void {
+    const items: HTMLElement[] = [];
+    // A section per family, so a label never parts from what it names when the column wraps.
+    const sections: HTMLElement[] = [];
+    const label = (text: string): void => {
+      sections.push(el('div', 'shelf-section'));
+      items.push(el('span', 'shelf-label', text));
+    };
+    const entry = (name: string, about: string, snippet: () => Snippet, onRemove?: () => void): void => {
+      const b = el('button', 'shelf-item');
+      b.type = 'button';
+      b.title = about;
+      b.setAttribute('aria-label', `Add ${name}: ${about}`);
+      const thumb = el('canvas');
+      drawThumb(thumb, shelfPreview(snippet()), 36);
+      b.append(thumb, el('span', 'shelf-name', name));
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => session.placeInstrument(snippet(), name));
+      if (!onRemove) {
+        items.push(b);
+        return;
+      }
+      // Yours can be taken off again; it asks twice.
+      const row = el('span', 'shelf-row');
+      let armed = 0;
+      const del = button('×', 'shelf-del', () => {
+        if (performance.now() - armed < 3000) return onRemove();
+        armed = performance.now();
+        del.textContent = 'sure?';
+        window.setTimeout(() => (del.textContent = '×'), 3000);
+      });
+      del.setAttribute('aria-label', `Take ${name} off the shelf`);
+      row.append(b, del);
+      items.push(row);
+    };
+    label('drums');
+    for (const i of INSTRUMENTS.filter((x) => x.family === 'drums')) entry(i.name, i.about, i.build);
+    label('tones');
+    for (const i of INSTRUMENTS.filter((x) => x.family === 'tones')) entry(i.name, i.about, i.build);
+    label('yours');
+    kept.forEach((k, at) =>
+      entry(k.name, 'a fold you kept', () => k.snippet, () => {
+        kept = kept.filter((_, j) => j !== at);
+        saveKept(browserStorage(), kept);
+        renderShelf();
+      }),
+    );
+    if (naming) {
+      const fold = selectedFold();
+      const input = el('input', 'shelf-input');
+      input.maxLength = 24;
+      input.spellcheck = false;
+      input.setAttribute('aria-label', 'Name for this instrument');
+      input.value = store.patch.groups.find((g) => g.id === fold)?.name ?? 'my instrument';
+      const done = (save: boolean): void => {
+        if (!naming) return;
+        naming = false;
+        const name = input.value.trim();
+        const snippet = save && fold && name ? snippetOf(store.patch, 'group', fold) : null;
+        if (snippet && fold) {
+          // The fold on the canvas takes the name too, and so does the copy on the shelf.
+          store.setGroupName(fold, name);
+          snippet.groups[0].name = name;
+          kept = [...kept.filter((k) => k.name !== name), { name, snippet }];
+          toast(ui, saveKept(browserStorage(), kept) ? `${name} is on your shelf` : 'kept for now: this browser will not save it');
+        }
+        renderShelf();
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') done(true);
+        else if (e.key === 'Escape') done(false);
+        e.stopPropagation();
+      });
+      input.addEventListener('blur', () => done(false));
+      items.push(input);
+      window.setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 0);
+      keepBtn = null;
+    } else {
+      keepBtn = button('+ keep a fold', 'shelf-keep', () => {
+        if (!selectedFold()) return;
+        naming = true;
+        renderShelf();
+      });
+      keepBtn.addEventListener('mousedown', (e) => e.preventDefault());
+      items.push(keepBtn);
+    }
+    // Each unfurls a moment after the one before, as the picker's petals do.
+    items.forEach((item, i) => item.style.setProperty('--i', String(i)));
+    let section = -1;
+    for (const item of items) {
+      if (item.classList.contains('shelf-label')) section++;
+      sections[section].append(item);
+    }
+    shelfEl.replaceChildren(...sections);
+  }
+
+  function setShelf(openIt: boolean): void {
+    if (shelfOpen === openIt) return;
+    shelfOpen = openIt;
+    naming = false;
+    if (openIt) renderShelf();
+    shelfEl.classList.toggle('open', openIt);
+    shelfEl.inert = !openIt;
+    shelfBtn.setAttribute('aria-expanded', String(openIt));
+  }
+  shelfEl.inert = true;
+  shelfBtn.addEventListener('click', () => {
+    unfresh(shelfBtn);
+    setShelf(!shelfOpen);
+  });
+  // Not a modal: the canvas stays live beside it, and a tap on the canvas puts it away.
+  deps.canvas.addEventListener('pointerdown', () => setShelf(false));
+
   // --- the small tools -----------------------------------------------------
 
   undoBtn.addEventListener('click', () => {
@@ -712,10 +1026,19 @@ export function installCorners(deps: {
 
   let shownName = '';
   function update(): void {
+    tickRecord();
     if (!still && demoLesson >= 0 && demoCanvas.isConnected && !lessonEl.hidden) drawDemo(demoCanvas, demoLesson, performance.now());
     const can = (f: Feature): boolean => tour.can(f);
     patchesBtn.classList.toggle('gone', !can('library'));
     nameBtn.classList.toggle('gone', !can('library'));
+    const shelfReady = can('library') && can('group');
+    shelfBtn.classList.toggle('gone', !shelfReady);
+    if (!shelfReady && shelfOpen) setShelf(false);
+    if (keepBtn) {
+      const ready = selectedFold() !== null;
+      keepBtn.disabled = !ready;
+      keepBtn.title = ready ? 'Keep the selected fold on your shelf' : 'Select a fold on the canvas first';
+    }
     const name = library.current?.name ?? '';
     if (name !== shownName) {
       shownName = name;
@@ -734,5 +1057,17 @@ export function installCorners(deps: {
 
   renderLesson();
   refreshGuard();
-  return { update, open: show, close, isOpen: () => open !== null, celebrate, refreshTour, refreshGuard };
+  refreshRecord();
+  /** Esc puts the shelf away first, then any modal. */
+  const closeAny = (): boolean => {
+    if (shelfOpen) {
+      setShelf(false);
+      return true;
+    }
+    return close();
+  };
+  const toggleShelf = (): void => {
+    if (!shelfBtn.classList.contains('gone')) setShelf(!shelfOpen);
+  };
+  return { update, open: show, close: closeAny, toggleShelf, isOpen: () => open !== null, celebrate, refreshTour, refreshGuard, refreshRecord, showTrace, showTuning };
 }

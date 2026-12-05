@@ -1,4 +1,5 @@
 import './style.css';
+import noiseGarden from '../examples/noise-garden.nodewaves.json';
 import pluckGarden from '../examples/pluck-garden.nodewaves.json';
 import { AudioEngine } from './audio';
 import { installCorners, type Corners, type Session } from './corners';
@@ -14,12 +15,21 @@ import {
   inspectorLayout,
   portFan,
   stepsGrid,
+  curveGrid,
   toScreen,
+  toWorld,
+  entities,
   type InspectorLayout,
 } from './layout';
+import { soundOut } from './instruments';
 import { browserStorage, isBlank, Library } from './library';
-import { createPatch, MAX_DEGREE, nodeById, SPECS, validatePatch, type NodeType, type Patch } from './model';
-import { download, installDrop, readPatchFile, nameFromFile } from './persist';
+import { createPatch, nodeById, OUTPUT_ID, SPECS, validatePatch, type NodeType, type Patch } from './model';
+import { download, installDrop, isAudioFile, nameFromFile, readPatchFile, soundName } from './persist';
+import { Recorder } from './recorder';
+import { closeness, compareBands, MATCH_RATE } from './match';
+import { canRenderOffline, renderPatch } from './offline';
+import { buildTracePatch, TRACE_SECONDS, type TraceResult } from './trace';
+import { listenTo, tunePatch, type Target, type TuneResult } from './tune';
 import { Renderer } from './render';
 import { loadSettings, saveSettings } from './settings';
 import { Store } from './store';
@@ -69,10 +79,186 @@ const input = installInput(canvas, store, engine, ui, {
       engine.setMuted(ui.muted);
       toast(ui, ui.muted ? 'muted · M to unmute' : 'sound on');
     },
+    toggleRecord: () => recorder.toggle(),
+    toggleShelf: () => corners?.toggleShelf(),
   },
 });
 
-const EXAMPLES = [{ name: 'pluck garden', raw: pluckGarden as unknown }];
+// --- recording ------------------------------------------------------------------
+
+const recorder = new Recorder(engine, {
+  format: () => settings.recordFormat,
+  name: () => library.current?.name ?? 'nodewaves',
+  onChange: () => corners?.refreshRecord(),
+  onSaved: (fileName, seconds) => toast(ui, `saved ${fileName} · ${Math.round(seconds)}s`),
+  onError: (message) => toast(ui, message),
+  onLimit: () => toast(ui, 'twenty minutes: recording stopped and saved'),
+});
+
+// --- tracing a sound ------------------------------------------------------------
+
+let traceWorker: Worker | null = null;
+/** The original of the traced patch that is open, kept in memory for comparing; never saved. */
+let traced: {
+  name: string;
+  buffer: AudioBuffer;
+  /** Whether what happens when should line up between the two (see TuneOptions). */
+  aligned: boolean;
+  /** Where the sketch's time zero falls in the original, and how much of it to compare. */
+  start: number;
+  seconds: number;
+  /** How the original sounds to the tuner, once heard. */
+  heard?: Target;
+} | null = null;
+/** The tuning in progress, if any; set `aborted` to stop it. */
+let tuning: { aborted: boolean } | null = null;
+/** The last tuning's result, for the debug handle. */
+let lastTune: TuneResult | null = null;
+
+/** What a patch sounds like, as text: its parts, settings and wiring, not where they sit. */
+const soundOf = (p: Patch): string =>
+  JSON.stringify([p.nodes.map((n) => [n.id, n.type, n.params, n.steps ?? null, n.scale ?? null, n.curve ?? null]), p.wires.map((w) => [w.from, w.to, w.port])]);
+
+function stopTuning(): void {
+  if (tuning) tuning.aborted = true;
+  tuning = null;
+}
+
+/**
+ * Tunes the open sketch by ear against its original. The result goes in as
+ * one undoable change, unless the patch was edited while it worked: then your
+ * edits win and the card says what it found.
+ */
+async function tuneTraced(): Promise<void> {
+  const t = traced;
+  if (!t || !canRenderOffline()) return;
+  stopTuning();
+  const run = { aborted: false };
+  tuning = run;
+  const before = structuredClone(store.patch);
+  const snapshot = soundOf(before);
+  corners?.showTuning({ state: 'running', progress: 0, close: 0 });
+  try {
+    t.heard ??= await listenTo(t.buffer, t);
+    const result = await tunePatch(before, t.heard, {
+      aligned: t.aligned,
+      start: t.start,
+      seconds: t.seconds,
+      signal: run,
+      onProgress: (progress, best) => {
+        if (!run.aborted) corners?.showTuning({ state: 'running', progress, close: closeness(best) });
+      },
+    });
+    if (run.aborted) return;
+    tuning = null;
+    lastTune = result;
+    const from = closeness(result.before);
+    const to = closeness(result.after);
+    if (to <= from) {
+      corners?.showTuning({ state: 'done', from, to, outcome: 'no-better', compare: compareBands(result.prints.target, result.prints.sketch) });
+      return;
+    }
+    if (soundOf(store.patch) !== snapshot) {
+      corners?.showTuning({ state: 'done', from, to, outcome: 'edited', compare: compareBands(result.prints.target, result.prints.sketch) });
+      return;
+    }
+    store.begin();
+    for (const node of result.patch.nodes) for (const [key, v] of Object.entries(node.params)) store.setParam(node.id, key, v);
+    store.end();
+    corners?.showTuning({ state: 'done', from, to, outcome: 'applied', compare: compareBands(result.prints.target, result.prints.sketch) });
+  } catch {
+    if (tuning === run) tuning = null;
+    corners?.showTuning({ state: 'idle' });
+    toast(ui, 'could not tune this one');
+  }
+}
+
+/**
+ * One channel from however many the file has: the loudest stretch as long as
+ * a trace looks at. Songs often open quietly and only show what they are made
+ * of once everything has come in. `offset` is where the stretch starts, in seconds.
+ */
+function mixdown(buffer: AudioBuffer): { samples: Float32Array; offset: number } {
+  const sr = buffer.sampleRate;
+  const mono = new Float32Array(buffer.length);
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < buffer.length; i++) mono[i] += data[i] / buffer.numberOfChannels;
+  }
+  const span = Math.min(buffer.length, Math.floor(sr * TRACE_SECONDS));
+  // Energy per second, then the window of whole seconds with the most.
+  const perSecond: number[] = [];
+  for (let s = 0; s * sr < buffer.length; s++) {
+    let e = 0;
+    for (let i = s * sr; i < Math.min(buffer.length, (s + 1) * sr); i++) e += mono[i] * mono[i];
+    perSecond.push(e);
+  }
+  const width = Math.floor(span / sr);
+  let best = 0;
+  let run = perSecond.slice(0, width).reduce((a, b) => a + b, 0);
+  let top = run;
+  for (let s = 1; s + width <= perSecond.length && (s + width) * sr <= buffer.length; s++) {
+    run += perSecond[s + width - 1] - perSecond[s - 1];
+    if (run > top * 1.0001) {
+      top = run;
+      best = s;
+    }
+  }
+  return { samples: mono.slice(best * sr, best * sr + span), offset: best };
+}
+
+/** Listens to a sound file and opens a sketch of it made from nodewaves parts. */
+async function traceFile(file: File): Promise<void> {
+  const name = soundName(file.name);
+  corners?.showTrace({ state: 'working', name });
+  try {
+    const buffer = await engine.decode(await file.arrayBuffer());
+    const { samples, offset } = mixdown(buffer);
+    traceWorker ??= new Worker(new URL('./trace-worker.ts', import.meta.url), { type: 'module' });
+    const worker = traceWorker;
+    const result = await new Promise<TraceResult>((resolve, reject) => {
+      worker.onmessage = (e: MessageEvent<{ result?: TraceResult; error?: string }>) =>
+        e.data.result ? resolve(e.data.result) : reject(new Error(e.data.error));
+      worker.postMessage({ samples, sampleRate: buffer.sampleRate }, [samples.buffer]);
+    });
+    openAsNew(buildTracePatch(result), `trace of ${name}`, 'opened');
+    // Beats line up from the first beat; a texture's contours replay it from the start of the stretch heard.
+    traced = { name, buffer, aligned: true, start: offset + (result.wash ? 0 : result.start), seconds: result.wash ? 12 : 8 };
+    corners?.showTrace({
+      state: 'ready',
+      name,
+      note: describeTrace(result),
+    });
+    void tuneTraced();
+  } catch {
+    corners?.showTrace(null);
+    toast(ui, 'could not read that sound');
+  }
+}
+
+/** What a trace heard, in a sentence: each part, as the folds on the canvas name them. */
+function describeTrace(r: TraceResult): string {
+  if (r.wash) return 'Heard as texture, not notes: noise bands that swell when the sound did.';
+  const kit = r.drums && [r.drums.kick && 'kick', r.drums.snare && 'snare', r.drums.hats && 'hats'].filter(Boolean).join(', ');
+  const parts = [
+    r.chords && `chords ${r.chords.join(' → ')}`,
+    r.lead && (r.voices.length ? `${r.voices.length + 1} melodies, each at its own pace` : 'a melody'),
+    [r.lead, ...r.voices].some((l) => l?.fm) && 'a bell (one sine bending another)',
+    r.bass && 'a bass line',
+    r.echo && `an echo (${r.echo.time.toFixed(2)} s)`,
+    kit && `drums (${kit})`,
+    r.air && 'air up top',
+  ].filter(Boolean) as string[];
+  if (!parts.length) return 'Nothing clear to follow: this sketch is a starting point.';
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  return `Heard ${list}. Open a circle to see how each part is made.`;
+}
+
+const EXAMPLES = [
+  { name: 'pluck garden', raw: pluckGarden as unknown },
+  // Noise recipes: hats, a snare-ish hit and wind, over a bass pluck.
+  { name: 'noise garden', raw: noiseGarden as unknown },
+];
 
 /** The canvas hints step aside while the tour's card is explaining things. */
 const applyHints = (): void => {
@@ -114,6 +300,7 @@ function onAdvance(advance: Advance): void {
 
 store.onAction((action) => {
   if (action.kind === 'add') ui.fresh.delete(action.type);
+  if (action.kind === 'paste') for (const t of action.types) ui.fresh.delete(t);
   const advance = tour.handle(action, store.patch);
   if (advance) onAdvance(advance);
 });
@@ -129,6 +316,13 @@ function show(patch: Patch, message: string): void {
   ui.inspector = null;
   ui.settle = null;
   ui.wiring = null;
+  // A traced sound's original belongs to its own patch: leaving it ends the comparison.
+  if (traced) {
+    traced = null;
+    stopTuning();
+    engine.stopReference();
+    corners?.showTrace(null);
+  }
   engine.crossfade();
   store.load(patch);
   const home = { x: 0, y: 0, k: 1 };
@@ -169,7 +363,34 @@ const session: Session = {
     const ex = EXAMPLES[index];
     if (ex) openAsNew(validatePatch(ex.raw), ex.name, 'opened');
   },
+  placeInstrument(snippet, name) {
+    // Near the middle of the view, in the first clear spot spiralling out, so it lands in sight and on nothing.
+    const mid = toWorld(ui.cam, { x: 0, y: 0 });
+    const taken = entities(store.patch);
+    let at = mid;
+    for (let i = 0; i < 60; i++) {
+      const a = i * 2.4;
+      const r = i === 0 ? 0 : 90 + i * 22;
+      const p = { x: mid.x + Math.cos(a) * r, y: mid.y + Math.sin(a) * r };
+      if (taken.every((e) => Math.hypot(e.x - p.x, e.y - p.y) > 170)) {
+        at = p;
+        break;
+      }
+    }
+    store.begin();
+    const top = store.insertSnippet(snippet, at.x, at.y);
+    // Wired to the speaker, so it plays straight away; cut the wire to hush it.
+    const out = top && soundOut(store.patch, top.id);
+    if (out) store.connect(out.id, OUTPUT_ID, 'input');
+    store.end();
+    if (top) ui.inspector = { kind: top.kind, id: top.id, open: null, scroll: 0, focus: null };
+    toast(ui, `${name} added: open it to see how it is made`);
+  },
   openFile(file) {
+    if (isAudioFile(file)) {
+      void traceFile(file);
+      return;
+    }
     readPatchFile(file)
       .then((patch) => openAsNew(patch, nameFromFile(file.name), 'opened'))
       .catch(() => toast(ui, 'not a nodewaves patch'));
@@ -206,6 +427,24 @@ const session: Session = {
     corners?.refreshTour();
     toast(ui, 'everything unlocked');
   },
+  playOriginal() {
+    if (!traced) return;
+    engine.start();
+    engine.playReference(traced.buffer);
+  },
+  playSketch() {
+    engine.stopReference();
+  },
+  closeTrace() {
+    traced = null;
+    stopTuning();
+    engine.stopReference();
+    corners?.showTrace(null);
+  },
+  tuneTrace() {
+    void tuneTraced();
+  },
+  toggleRecord: () => recorder.toggle(),
   resumeSound(quieter) {
     if (quieter) {
       settings.volume = Math.round(settings.volume * 0.6 * 100) / 100;
@@ -222,6 +461,7 @@ engine.setGuard(settings.guard);
     renderer.resize(); // rebuilds the grid in the new colours
     engine.setGuard(settings.guard);
     corners?.refreshGuard();
+    corners?.refreshRecord();
     engine.setVolume(settings.volume);
 engine.setGuard(settings.guard);
     applyHints();
@@ -237,6 +477,7 @@ engine.setGuard(settings.guard);
 corners = installCorners({
   store,
   engine,
+  recorder,
   ui,
   tour,
   library,
@@ -257,6 +498,7 @@ engine.onGuard((event) => {
 installDrop(
   (patch, name) => openAsNew(patch, name, 'opened'),
   (message) => toast(ui, message),
+  (file) => void traceFile(file),
 );
 
 window.addEventListener('resize', () => renderer.resize());
@@ -297,6 +539,18 @@ if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) wi
   tour,
   settings,
   drawDemo,
+  /** Renders the open patch offline, for timing and checking what the tuner hears. */
+  async renderTimed(seconds: number) {
+    const t0 = performance.now();
+    const out = await renderPatch(store.patch, seconds, MATCH_RATE);
+    let s = 0;
+    for (const v of out) s += v * v;
+    return { ms: Math.round(performance.now() - t0), rms: Math.sqrt(s / out.length) };
+  },
+  /** The last tuning by ear: scores before and after, and the parts of the difference left. */
+  get lastTune() {
+    return lastTune && { before: lastTune.before, after: lastTune.after, detail: lastTune.detail, renders: lastTune.renders, prints: lastTune.prints };
+  },
   /** Where a world point is drawn. */
   at(x: number, y: number) {
     return toClient(toScreen(ui.cam, { x, y }));
@@ -328,13 +582,21 @@ if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) wi
     const b = openInspector()?.expand;
     return b ? toClient({ x: b.x + b.w / 2, y: b.y + b.h / 2 }) : null;
   },
+  /** The point in the open inspector's contour editor that means "at `u` of the loop, level `v`". */
+  curvePoint(u: number, v: number) {
+    const L = openInspector();
+    const row = L?.rows.find((r) => r.kind === 'curve');
+    if (!L || row?.kind !== 'curve') return null;
+    const g = curveGrid(L, row);
+    return toClient({ x: g.x + u * g.w, y: g.y + (1 - v) * g.h });
+  },
   /** The point in the open inspector's melody editor that means "step `index` plays `degree`". */
   stepCell(index: number, degree: number) {
     const L = openInspector();
     const row = L?.rows.find((r) => r.kind === 'steps');
     if (!L || row?.kind !== 'steps') return null;
     const g = stepsGrid(L, row);
-    return toClient({ x: g.x + (index + 0.5) * g.cell, y: g.y + g.h * (1 - degree / MAX_DEGREE) });
+    return toClient({ x: g.x + (index + 0.5) * g.cell, y: g.y + g.h * (1 - degree / row.max) });
   },
   /** Where a port bubble appears when a wire from `from` approaches `to`. */
   portCenter(from: string, to: string, key: string) {

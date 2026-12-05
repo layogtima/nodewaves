@@ -17,7 +17,8 @@
       "y": -140,
       "params": {
         "rate": 2,
-        "decay": 0.3
+        "decay": 0.3,
+        "shift": 0
       }
     },
     {
@@ -47,7 +48,8 @@
       "y": 40,
       "params": {
         "rate": 3,
-        "decay": 0.16
+        "decay": 0.16,
+        "shift": 0
       }
     },
     {
@@ -67,7 +69,8 @@
       "y": 230,
       "params": {
         "rate": 0.5,
-        "decay": 1.1
+        "decay": 1.1,
+        "shift": 0
       }
     },
     {

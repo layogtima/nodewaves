@@ -95,7 +95,19 @@
       <button id="patch-name" class="name" type="button" aria-hidden="true" tabindex="-1"></button>
     </div>
 
+    <!-- The shelf: ready-made instruments, sliding out under the menu. Not a modal: the canvas stays live. -->
+    <div class="corner tl2">
+      <button id="shelf" class="chrome gone" type="button" aria-label="Instruments" aria-expanded="false" aria-controls="shelf-list" title="Instruments (I)">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3.5 5.5h13v9h-13zM7.8 5.5v5M12.2 5.5v5M10 10.5v4" /></svg>
+      </button>
+      <div id="shelf-list" class="shelf" role="group" aria-label="Instruments"></div>
+    </div>
+
     <div class="corner tr">
+      <span id="record-time" class="rec-time"></span>
+      <button id="record" class="chrome rec" type="button" aria-label="Record" aria-pressed="false" title="Record what you hear (R)">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><circle class="rec-dot" cx="10" cy="10" r="4.5" /></svg>
+      </button>
       <button id="settings" class="chrome" type="button" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-modal" title="Settings">
         <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3 6h8M15 6h2M3 14h3M10 14h7" /><circle cx="13" cy="6" r="2" /><circle cx="8" cy="14" r="2" /></svg>
       </button>
@@ -123,10 +135,11 @@
     </div>
 
     <div id="guard" class="guard" role="alert" hidden></div>
+    <div id="trace" class="trace" role="status" aria-live="polite" hidden></div>
 
     <dialog id="patches-modal" class="modal" aria-label="Patches"></dialog>
     <dialog id="settings-modal" class="modal" aria-label="Settings"></dialog>
-    <input id="file" type="file" accept=".json,application/json" hidden />
+    <input id="file" type="file" accept=".json,application/json,audio/*" hidden />
 
     <noscript>nodewaves is an interactive synthesizer and needs JavaScript to run.</noscript>
 

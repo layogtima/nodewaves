@@ -5,7 +5,11 @@ import {
   uid,
   wouldCycle,
   clamp,
-  MAX_DEGREE,
+  DEFAULT_SCALE,
+  degreeSemitones,
+  maxDegree,
+  nearestDegree,
+  scaleOf,
   quantizable,
   snapParam,
   groupNodes,
@@ -16,7 +20,9 @@ import {
   type NodeType,
   type Patch,
   type PatchNode,
+  type ScaleId,
 } from './model';
+import { placeSnippet, type Snippet } from './snippet';
 
 export type ConnectResult = 'ok' | 'cycle' | 'duplicate' | 'invalid';
 
@@ -26,9 +32,11 @@ export type StoreAction =
   | { kind: 'connect'; from: string; to: string; port: string }
   | { kind: 'param'; id: string; key: string }
   | { kind: 'steps'; id: string }
+  | { kind: 'curve'; id: string }
   | { kind: 'cut'; count: number }
   | { kind: 'delete' }
-  | { kind: 'group' };
+  | { kind: 'group' }
+  | { kind: 'paste'; types: NodeType[] };
 
 const UNDO_LIMIT = 200;
 
@@ -153,12 +161,33 @@ export class Store {
       const node = makeNode(source.type, x, y);
       node.params = { ...source.params };
       if (source.steps) node.steps = [...source.steps];
+      if (source.scale) node.scale = source.scale;
+      if (source.curve) node.curve = [...source.curve];
       if (source.free) node.free = true;
       this.patch.nodes.push(node);
       return node;
     });
     this.act({ kind: 'add', id: node.id, type: node.type });
     return node;
+  }
+
+  /**
+   * A fresh copy of a snippet (a node, or a fold with its inside), its top
+   * level around x, y. Returns what landed at the top: the fold, or the node.
+   */
+  insertSnippet(snippet: Snippet, x: number, y: number): { kind: 'node' | 'group'; id: string } | null {
+    if (!snippet.nodes.length) return null;
+    const placed = placeSnippet(snippet, x, y, uid);
+    this.tx(() => {
+      this.patch.groups.push(...placed.groups);
+      this.patch.nodes.push(...placed.nodes);
+      this.patch.wires.push(...placed.wires);
+    });
+    this.act({ kind: 'paste', types: placed.nodes.map((n) => n.type) });
+    const fold = placed.groups.find((g) => !g.group);
+    if (fold) return { kind: 'group', id: fold.id };
+    const node = placed.nodes.find((n) => !n.group);
+    return node ? { kind: 'node', id: node.id } : null;
   }
 
   /** Continuous: wrap a drag in begin()/end() so it is a single undo step. */
@@ -185,10 +214,21 @@ export class Store {
   setStep(id: string, index: number, degree: number): boolean {
     const steps = nodeById(this.patch, id)?.steps;
     if (!steps || index < 0 || index >= steps.length) return false;
-    const d = clamp(Math.round(degree), 0, MAX_DEGREE);
+    const d = clamp(Math.round(degree), 0, maxDegree(scaleOf(nodeById(this.patch, id)!)));
     if (steps[index] === d) return false;
     steps[index] = d;
     this.act({ kind: 'steps', id });
+    return true;
+  }
+
+  /** Continuous: wrap drawing a contour in begin()/end(). Returns true if the point changed. */
+  setCurvePoint(id: string, index: number, value: number): boolean {
+    const curve = nodeById(this.patch, id)?.curve;
+    if (!curve || index < 0 || index >= curve.length) return false;
+    const v = Math.round(clamp(value, 0, 1) * 1000) / 1000;
+    if (curve[index] === v) return false;
+    curve[index] = v;
+    this.act({ kind: 'curve', id });
     return true;
   }
 
@@ -267,6 +307,18 @@ export class Store {
     return made;
   }
 
+  /** Names a fold (shown under it), or clears its name. */
+  setGroupName(id: string, name: string): boolean {
+    const group = this.patch.groups.find((g) => g.id === id);
+    const next = name.trim().slice(0, 24);
+    if (!group || (group.name ?? '') === next) return false;
+    this.tx(() => {
+      if (next) group.name = next;
+      else delete group.name;
+    });
+    return true;
+  }
+
   /** Unfolds one level: what was directly inside moves out to where the fold was. */
   expandGroup(id: string): boolean {
     const group = this.patch.groups.find((g) => g.id === id);
@@ -301,9 +353,26 @@ export class Store {
       }
       delete node.free;
       for (const spec of SPECS[node.type].params) {
-        if (spec.snap === 'note' || spec.snap === 'rate') node.params[spec.key] = snapParam(spec, node.params[spec.key], false);
+        if (spec.snap === 'note' || spec.snap === 'rate' || spec.snap === 'fraction') node.params[spec.key] = snapParam(spec, node.params[spec.key], false);
       }
     });
+    return true;
+  }
+
+  /**
+   * Moves a steps node to another scale. Each step keeps as near its pitch as
+   * the new scale allows, so the tune stays recognisable.
+   */
+  setScale(id: string, scale: ScaleId): boolean {
+    const node = nodeById(this.patch, id);
+    if (!node?.steps || scaleOf(node) === scale) return false;
+    const from = scaleOf(node);
+    this.tx(() => {
+      node.steps = node.steps!.map((d) => nearestDegree(degreeSemitones(d, from), scale));
+      if (scale === DEFAULT_SCALE) delete node.scale;
+      else node.scale = scale;
+    });
+    this.act({ kind: 'steps', id });
     return true;
   }
 
@@ -312,7 +381,7 @@ export class Store {
     const node = nodeById(this.patch, id);
     if (!node?.steps) return null;
     const steps = this.tx(() => {
-      node.steps = randomSteps();
+      node.steps = randomSteps(Math.random, maxDegree(scaleOf(node)));
       return node.steps;
     });
     this.act({ kind: 'steps', id });

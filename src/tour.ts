@@ -87,7 +87,7 @@ export const LESSONS: Lesson[] = [
   {
     title: 'shape it',
     text: "Put a filter in the way: a sound into the filter's input, and the filter on to the speaker.",
-    unlocks: ['steps'],
+    unlocks: ['steps', 'contour'],
     done: wiredThrough(['filter']),
   },
   {

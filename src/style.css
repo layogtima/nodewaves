@@ -65,9 +65,370 @@ body {
   align-items: center;
 }
 
+.corner.tl2 {
+  top: 72px;
+  left: 18px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* --- the shelf ---------------------------------------------------------------- */
+
+.shelf {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px 12px;
+  max-height: calc(100vh - 200px);
+  pointer-events: none;
+}
+
+.shelf-section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.shelf.open {
+  pointer-events: auto;
+}
+
+/* Closed, everything waits tucked toward the button; open, each slides out a moment after the last. */
+.shelf-section > * {
+  opacity: 0;
+  transform: translate(-16px, -6px) scale(0.8);
+  transition:
+    opacity 160ms ease,
+    transform 200ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.shelf.open .shelf-section > * {
+  opacity: 1;
+  transform: none;
+  transition-delay: calc(var(--i, 0) * 16ms);
+}
+
+.shelf-label {
+  padding: 4px 2px 0;
+  color: var(--dim);
+  font-size: 9px;
+  letter-spacing: 2px;
+}
+
+.shelf-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.shelf-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 0;
+  border: 1px solid var(--plum);
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--line);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 1px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.shelf-item canvas {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.shelf-item:hover,
+.shelf-item:focus-visible {
+  border-color: var(--line);
+}
+
+.shelf-item:focus-visible,
+.shelf-keep:focus-visible,
+.shelf-del:focus-visible,
+.shelf-input:focus-visible {
+  outline: 2px solid var(--mod);
+  outline-offset: 2px;
+}
+
+.shelf-del,
+.shelf-keep {
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 1px;
+  cursor: pointer;
+}
+
+.shelf-del {
+  padding: 6px;
+}
+
+.shelf-keep {
+  height: 38px;
+  padding: 0 14px;
+  border: 1px dashed var(--plum);
+  border-radius: 20px;
+  background: var(--panel);
+}
+
+.shelf-del:hover,
+.shelf-keep:hover:not(:disabled) {
+  color: var(--line);
+  border-color: var(--line);
+}
+
+.shelf-keep:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.shelf-input {
+  width: 150px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  border: 1px solid var(--mod);
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--line);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shelf-section > * {
+    transition: none;
+  }
+}
+
 .corner.tr {
   top: 18px;
   right: 18px;
+  align-items: center;
+}
+
+/* --- recording --------------------------------------------------------------- */
+
+.rec .rec-dot {
+  fill: var(--cut);
+  stroke: none;
+  transition: r 160ms ease;
+}
+
+.rec.recording {
+  border-color: var(--cut);
+  animation: rec-pulse 1.6s ease-in-out infinite;
+}
+
+.rec.recording .rec-dot {
+  r: 3.5;
+}
+
+.rec.saving {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+@keyframes rec-pulse {
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--cut) 22%, transparent);
+  }
+}
+
+.rec-time {
+  min-width: 0;
+  color: var(--cut);
+  font-size: 11px;
+  letter-spacing: 1px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.rec-time.on {
+  opacity: 1;
+}
+
+/* --- the trace card ------------------------------------------------------------ */
+
+.trace {
+  position: fixed;
+  z-index: 3;
+  bottom: 18px;
+  left: 50%;
+  width: min(340px, calc(100vw - 220px));
+  min-width: 240px;
+  box-sizing: border-box;
+  padding: 12px 14px 12px 16px;
+  border: 1px solid var(--plum);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--panel) 96%, transparent);
+  color: var(--line);
+  font-size: 10.5px;
+  line-height: 1.6;
+  transform: translateX(-50%);
+  box-shadow: 0 14px 40px color-mix(in srgb, var(--bg) 40%, rgba(0, 0, 0, 0.5));
+  animation: rise 240ms ease both;
+}
+
+.trace[hidden] {
+  display: none;
+}
+
+.trace.working {
+  animation:
+    rise 240ms ease both,
+    breathe 1.4s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    border-color: var(--mod);
+  }
+}
+
+.trace h3 {
+  flex: 1;
+  margin: 0;
+  overflow: hidden;
+  color: var(--mod);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.trace p {
+  margin: 6px 0 0;
+  color: var(--dim);
+}
+
+.trace-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -4px -6px 6px 0;
+}
+
+.trace .chips {
+  align-items: center;
+  margin-top: 4px;
+}
+
+.trace-tune {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.trace-tune p {
+  flex: 1;
+  margin: 0;
+}
+
+.trace-bar {
+  height: 2px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--plum) 70%, transparent);
+}
+
+.trace-bar[hidden] {
+  display: none;
+}
+
+.trace-bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--mod);
+  transition: width 400ms ease;
+}
+
+.trace-compare[hidden] {
+  display: none;
+}
+
+.trace-compare .bands {
+  display: flex;
+  gap: 4px;
+  height: 56px;
+  margin-top: 10px;
+}
+
+.trace-compare .band {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.trace-compare .bars {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  gap: 2px;
+  width: 100%;
+}
+
+.trace-compare .bars span {
+  flex: 1;
+  border-radius: 2px 2px 0 0;
+  transition: height 400ms ease;
+}
+
+/* The original as an outline, the sketch filled: the gap between them is what is left to match. */
+.trace-compare .o {
+  border: 1px solid var(--dim);
+  border-bottom: 0;
+}
+
+.trace-compare .s {
+  background: var(--mod);
+}
+
+.trace-compare .name {
+  color: var(--dim);
+  font-size: 8px;
+  letter-spacing: 0.5px;
+}
+
+.trace-compare .legend {
+  margin-top: 6px;
+  font-size: 9px;
+}
+
+.trace-compare .key {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  vertical-align: -1px;
+}
+
+.trace-compare .notes {
+  margin-top: 4px;
+}
+
+.trace-label {
+  margin-right: 4px;
+  color: var(--dim);
+  letter-spacing: 1px;
 }
 
 .corner.bl {
@@ -1042,7 +1403,10 @@ body {
   .modal::backdrop,
   .modal.closing,
   .modal.closing::backdrop,
-  .chrome.fresh {
+  .chrome.fresh,
+  .rec.recording,
+  .trace,
+  .trace.working {
     animation: none;
   }
   .tip {

@@ -59,6 +59,13 @@ function trace(ctx: CanvasRenderingContext2D, type: NodeType): void {
       ctx.lineTo(7, 9);
       ctx.lineTo(13, 9);
       break;
+    case 'contour':
+      // A hand-drawn rise and fall.
+      ctx.moveTo(-13, 8);
+      ctx.bezierCurveTo(-8, 8, -7, -9, -1, -9);
+      ctx.bezierCurveTo(4, -9, 4, 3, 8, 3);
+      ctx.quadraticCurveTo(11, 3, 13, 8);
+      break;
     case 'drive':
       // A wave with its tops flattened.
       ctx.moveTo(-13, 7);

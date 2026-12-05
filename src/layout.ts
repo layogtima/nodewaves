@@ -4,7 +4,9 @@
 import {
   foldDepth,
   groupNodes,
-  MAX_DEGREE,
+  maxDegree,
+  scaleOf,
+  type ScaleId,
   nodeById,
   outermost,
   PICKER_TYPES,
@@ -381,7 +383,10 @@ function fitCentre(pos: number, reach: number, extent: number): number {
 
 export type InspectorRow =
   | { kind: 'param'; y: number; h: number; nodeId: string; spec: ParamSpec; value: number }
-  | { kind: 'steps'; y: number; h: number; nodeId: string; steps: number[]; length: number; rate: number }
+  | { kind: 'steps'; y: number; h: number; nodeId: string; steps: number[]; length: number; rate: number; scale: ScaleId; max: number }
+  /** A steps node's scale. Tapping it moves to the next. */
+  | { kind: 'scale'; y: number; h: number; nodeId: string; scale: ScaleId }
+  | { kind: 'curve'; y: number; h: number; nodeId: string; curve: number[]; time: number }
   | { kind: 'action'; y: number; h: number; action: 'shuffle'; nodeId: string; label: string }
   /** Quantize on or off for a node with pitch or rate. */
   | { kind: 'toggle'; y: number; h: number; nodeId: string; label: string; on: boolean }
@@ -434,6 +439,7 @@ function nodeRows(node: PatchNode): InspectorRow[] {
   if (quantizable(node.type)) rows.push({ kind: 'toggle', y: 0, h: TOGGLE_H, nodeId: node.id, label: 'quantize', on: !node.free });
   if (node.steps) {
     rows.push(
+      { kind: 'scale', y: 0, h: TOGGLE_H, nodeId: node.id, scale: scaleOf(node) },
       {
         kind: 'steps',
         y: 0,
@@ -442,10 +448,13 @@ function nodeRows(node: PatchNode): InspectorRow[] {
         steps: node.steps,
         length: Math.round(node.params.length ?? node.steps.length),
         rate: node.params.rate ?? 1,
+        scale: scaleOf(node),
+        max: maxDegree(scaleOf(node)),
       },
       { kind: 'action', y: 0, h: ROW_H, action: 'shuffle', nodeId: node.id, label: 'shuffle' },
     );
   }
+  if (node.curve) rows.push({ kind: 'curve', y: 0, h: STEPS_H, nodeId: node.id, curve: node.curve, time: node.params.time ?? 4 });
   return rows;
 }
 
@@ -472,9 +481,9 @@ export function inspectorLayout(
       if (open) rows.push(...nodeRows(m));
     }
   }
-  const title = entity.kind === 'node' ? SPECS[entity.node.type].label : `GROUP · ${entity.count}`;
+  const title = entity.kind === 'node' ? SPECS[entity.node.type].label : `${entity.group.name?.toUpperCase() ?? 'GROUP'} · ${entity.count}`;
 
-  const w = rows.some((r) => r.kind === 'steps') ? 236 : 172;
+  const w = rows.some((r) => r.kind === 'steps' || r.kind === 'curve') ? 236 : 172;
   const contentH = rows.reduce((sum, r) => sum + r.h, 0) + 6;
   const h = Math.min(HEAD_H + contentH, Math.max(HEAD_H + 80, view.h - 16));
   const reach = NODE_R * k + 20;
@@ -524,8 +533,26 @@ export function stepAt(
 ): { index: number; degree: number } {
   const g = stepsGrid(L, row);
   const index = Math.min(row.length - 1, Math.max(0, Math.floor((p.x - g.x) / g.cell)));
-  const degree = Math.min(MAX_DEGREE, Math.max(0, Math.round((1 - (p.y - g.y) / g.h) * MAX_DEGREE)));
+  const degree = Math.min(row.max, Math.max(0, Math.round((1 - (p.y - g.y) / g.h) * row.max)));
   return { index, degree };
+}
+
+/** The drawable area of a contour row: time across, level up. */
+export function curveGrid(L: InspectorLayout, row: Extract<InspectorRow, { kind: 'curve' }>): Rect {
+  return { x: L.x + PAD_X, y: row.y + 8, w: L.w - PAD_X * 2, h: row.h - 18 };
+}
+
+/** Which point of a contour, and what level, a point in its row means. Clamped, so a drag can overshoot. */
+export function curvePointAt(
+  p: Pt,
+  L: InspectorLayout,
+  row: Extract<InspectorRow, { kind: 'curve' }>,
+): { index: number; value: number } {
+  const g = curveGrid(L, row);
+  const n = row.curve.length;
+  const index = Math.min(n - 1, Math.max(0, Math.round(((p.x - g.x) / g.w) * n - 0.5)));
+  const value = Math.min(1, Math.max(0, 1 - (p.y - g.y) / g.h));
+  return { index, value };
 }
 
 export function inRect(p: Pt, r: Rect): boolean {

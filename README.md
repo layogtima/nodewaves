@@ -4,7 +4,7 @@
 
 A gesture-first modular synth sketchpad for the browser. Tap to add a sound, drag to connect it, and listen. The screen never shows more than the sound you are building.
 
-It runs entirely in the browser on the Web Audio API. There is no server and no runtime dependency.
+It runs entirely in the browser on the Web Audio API. There is no server. The one runtime dependency is an MP3 encoder, loaded only the first time you record.
 
 ## Run it
 
@@ -44,10 +44,12 @@ pnpm dev        # http://localhost:5173
 | `Left` / `Right` | Change it: the next note or beat when quantized; Shift for finer steps |
 | `Enter` | Flip a switch, shuffle a melody, or open a group member |
 | `Alt` + arrows | Nudge the selected node (Shift: further) |
-| `Cmd/Ctrl` + `C` / `V` / `D` | Copy, paste (under the mouse), duplicate |
+| `I` | Instruments: slide the shelf out or away |
+| `Cmd/Ctrl` + `C` / `V` / `D` | Copy, paste (under the mouse), duplicate: a node, or a whole fold with everything inside it |
 | `Backspace` or `X` | Delete the selected node |
 | `Cmd/Ctrl+Z`, `Shift+Cmd/Ctrl+Z` | Undo, redo |
 | `M` | Mute everything, and back |
+| `R` | Record, and stop and save |
 | `Cmd/Ctrl+O`, `Cmd/Ctrl+,`, `?` | Patches, settings, the list of keys |
 | `Cmd/Ctrl+S` | Save now (patches also save themselves) |
 | `Esc` | Close whatever is open |
@@ -64,14 +66,28 @@ Each corner holds one family of tools. Most appear only when there is something 
 
 | Corner | What lives there |
 |---|---|
-| Top left | Your patches, in a modal: each one drawn as a round node holding a map of itself. Rename the open one, start a new one, open a file, download, and examples |
-| Top right | Settings, in a modal: volume, theme, what to show (waveforms, grid, hints), the speaker guard, the tour, keys, and credits |
+| Top left | Your patches, in a modal: each one drawn as a round node holding a map of itself. Rename the open one, start a new one, open a file, download, and examples. Under it, the instrument shelf |
+| Top right | Record (with the time while recording), then settings, in a modal: volume, theme, what to show (waveforms, grid, hints), the speaker guard, what to record as, the tour, keys, and credits |
 | Bottom left | The tour's lesson card, then undo and redo once there is something to undo |
 | Bottom right | Frame-the-patch when some of it is off screen; the X while a node is held or selected |
 
 ### Patches
 
 Patches save themselves in the browser as you play, each under its own name. Switching between them dissolves one into the next, with the sound dipping briefly so the change never clicks. A new patch (the dashed **+** circle) keeps the old one in the list, so nothing is lost; an empty patch you leave is not kept. Deleting a patch from the list asks twice. **Download** saves the open patch as a `.nodewaves.json` file, and **open file** (or dropping a file on the window) adds one to the library. The examples, starting with `examples/pluck-garden.nodewaves.json`, open as new copies.
+
+### Instruments and copying
+
+Under the patches button sits the **shelf** button. It slides a list of ready-made instruments out beside the canvas (not a modal: the canvas stays live, and a tap on it, or `Esc`, puts the shelf away):
+
+- **Drums:** kick, snare, clap, closed hat, open hat.
+- **Tones:** pluck, bell, bass, pad, organ, lead, wind.
+- **Yours:** folds you have kept.
+
+Each is a fold of ordinary nodes that plays on its own: its own beat and, for pitched ones, its own little tune. Picking one adds it to the open patch, wired to the speaker, so you hear it straight away. Open it to see how it is made: the bell is one sine bending another, the kick is a sine whose pitch falls as it fades. Change its pattern or tune, or wire your own beat into it.
+
+To keep a fold of your own, select it, open the shelf and press **+ keep a fold**, then name it. The fold takes that name on the canvas too. Your shelf is saved in the browser, and the **×** beside an entry takes it off again (it asks twice).
+
+Copying works on whole folds too: select a fold and press `Cmd/Ctrl` + `C`. Its nodes, the folds inside it, and the wires between them all come along. The copy stays held when you switch patches, so an instrument built in one patch can be pasted into another. It also goes on the system clipboard as text, so you can paste it into another tab or send it to someone. Each paste is a fresh copy and one undo step.
 
 ### Nodes
 
@@ -81,9 +97,10 @@ Glyphs are tinted by purpose: coral makes sound, gold moves a setting, cream sha
 |---|---|
 | `sine` `tri` `saw` `sqr` | Oscillators. `freq` settles on notes of A minor pentatonic, so any two sound good together. |
 |  | Every oscillator, `pulse` and `steps` has a **quantize** switch under its controls. Switch it off and pitch or rate sweeps freely, shown to four digits; switch it back on and the value settles on the nearest note or beat. Holding Shift while sweeping skips the snapping for that one sweep. |
-| `noise` | White noise. |
-| `pulse` | A repeating beat. Wire it into a `gain` port to turn a drone into plucks. |
-| `steps` | A melody, one note per beat. Wire it into an oscillator's `freq`; draw across its bars to write a tune, or shuffle. |
+| `noise` | White noise: the raw material for hats, snares, wind and texture. See the recipes below. |
+| `pulse` | A repeating beat. Wire it into a `gain` port to turn a drone into plucks. `shift` moves its hits later by part of a beat (it snaps to eighths and thirds), so two pulses at the same rate can play the one and the off-beat: a kick on one and three, and a snare on two and four. |
+| `steps` | A melody, one note per beat. Wire it into an oscillator's `freq`; draw across its bars to write a tune, or shuffle. Its scale is minor pentatonic unless you tap the scale row: minor, harmonic minor, major, or chromatic. In pentatonic any note sounds good, so drawing anywhere is safe; the others hold more of real music. Changing scale keeps each note as close as it can. |
+| `contour` | A drawn shape that loops every `time` seconds, from 0 up to its `gain`. Into a `gain` port it swells a sound up and down (a gust, a breath, a fade); into a filter's `freq` it sweeps it. Draw across it to reshape it. |
 | `lp` `hp` `bp` | Lowpass, highpass and bandpass filters. They need something wired into `input`. |
 | `drive` | Grit, from warm to fuzzy. |
 | `echo` | Repeats what passes through it. |
@@ -98,6 +115,65 @@ Modulation is relative, so gains stay small:
 - into `gain`, the incoming signal becomes the volume
 
 All `pulse` and `steps` nodes share one clock, so rates such as 2 and 3 lock together.
+
+### Noise recipes
+
+Noise on its own is a hiss; shaped by a filter and opened by a pulse, it becomes percussion and air. The **noise garden** example (in the patches menu) has all three of these:
+
+- **Hats:** noise into a highpass around 7 kHz, with a fast pulse (rate 8, decay about 0.04) wired into the noise's `gain`.
+- **Snare-ish hit:** noise into a bandpass around 1.8 kHz, with a slower pulse (rate 1, decay about 0.12).
+- **Wind:** noise into a narrow bandpass (Q about 8) whose `freq` a very slow triangle (0.1 Hz) sweeps, then into space.
+
+Noise also makes a good modulator: wired into a filter's `freq` with a little gain, it adds a restless, breathy edge.
+
+### Recording
+
+The dot in the top-right corner (or `R`) records what the patch plays; press it again to stop, and the file downloads, named after the patch. It is MP3 by default; settings can switch it to WAV.
+
+The recording takes the patch's own output, so your volume slider and mute do not change it. It is cleaned the way the speaker guard cleans the sound for your speakers (rumble removed, peaks kept under full scale), but not turned down. MP3s are encoded while you record, in the background, so memory holds only the finished file. A take stops itself after twenty minutes.
+
+### Tracing a sound
+
+Drop an MP3, WAV or other sound file on the window (or open one from the patches menu) and nodewaves listens to it and sketches it with its own parts. It hears:
+
+- the tempo, snapped to the shared beat grid
+- the key, and for each line the smallest scale that holds its notes
+- chords, when the music is made of them: the notes sounding together are matched against every major and minor chord, smoothed over about a second (so arpeggios still count as chords), and timed by the grid their changes land on. They become a bass on the notes heard in the bass, and three voices that each take one note of every chord, moving to the nearest note of the next, as a player's hands would
+- melodies and a bass line, note by note, written onto `steps`. At each moment something starts, it looks for the notes that just began, several at once when parts start together. It then splits them into parts by pace, so a tune at two notes a second against one at three comes out as two `steps` lines at their own rates, not one muddled line. Each part keeps its own loop length (six steps, eight, one), and a part that starts between beats gets its pulse `shift`ed
+- an echo: when most notes come back quieter at the same pitch after the same delay, those repeats become an `echo` node rather than extra notes
+- the tone: which waveform it is closest to, and whether it is filtered darker. A bell-like tone, with partials halfway between the harmonics, is heard as one sine bending another (FM) and built that way, as the shelf's bell is, in a fold named "bell"
+- whether notes are plucked or held, and how quickly they fade, and the chords' own rhythm when they are plucked
+- the beat, and drums: kick, snare and hats, each told apart by where its energy jumps when it hits, folded onto a bar and written as one or two shifted pulses (kick on one and three, snare on two and four)
+- air: the top of a recording (cymbal wash, sparkle, the room) as a few noise bands above 2.5 kHz that swell when it did
+- a reverb tail, as `space`
+- textures with no notes in them (wind, rain, surf, hiss), told apart from tunes because their pitch glides between notes instead of sitting on a tuning grid. They become a bank of noise bands, after a channel vocoder: each band is noise through a bandpass, its loudness driven by a `contour` drawn from that band's loudness in the recording, so gusts come when they came. Whistles the sound half-sings ride on top as narrow bands that glide on slow wobbles. The bank sits in a fold.
+
+The sketch opens as a new patch, "trace of …", and a card at the bottom lets you flip between the **original** and the **sketch** while you tweak. The original is never saved with the patch.
+
+Then it **tunes the sketch by ear**, for about half a minute, while you listen. It plays the sketch silently (faster than real time, through the same engine), compares it with the original the way a listener would, and nudges the knobs, keeping what helps:
+
+- **What it compares:**
+  - the spectrum's shape and overall level
+  - the spread of loudness
+  - how often it swells and pulses
+  - brightness
+  - how much is tone and how much noise
+  - what happens when
+- **How it tunes:** measured bands are first levelled one by one against the recording. Then it balances the instruments like a mixer, one loudness per fold, and last searches the finer knobs, with CMA-ES for both searches.
+- **What it leaves alone:** the parts and wiring, and anything written from the recording itself: the melody, the beat, the contours.
+- **Its limits on purpose:** a room never goes past 4 seconds or 40% wet, and air never rises much above what was measured. Reverb and hiss are the easiest way to look like a recording to a measure, and they sound distant and noisy.
+
+Each part starts at the loudness measured for it in the recording, so the mix begins balanced. When tuning is done, the card draws the original and the sketch side by side across eight bands, named by ear: sub, boom, warmth, body, middle, presence, bite and air. Under the chart it says in words where they are furthest apart, for example "not enough sub", or "the original's middle is mostly hits; the sketch's is steady". Hits against held notes is told apart the way a listener does, by separating what is steady in time (notes) from what is sudden and broad (hits).
+
+The tuning arrives as one change, so undo hears the first guess. The card gives no score: a single number for "how close" agreed too little with ears to be worth showing, so the band chart and its notes say where the two differ instead. If you edit the sound while it works, your edits win. "tune again" runs it on whatever the patch is now, so you can change the parts and have it fit the numbers.
+
+Each instrument opens as one named circle (melody, counter-melody, bass, chords, drums, air) that you can open to see how it is made. Tracing is a way to learn how a sound could be built, and a starting point for your own; it is not a copy.
+
+- **Chords:** it hears major and minor chords, but not richer ones; sevenths and the like become their nearest triad.
+- **Melodies:** it hears up to four parts when each keeps its own pace or register. Two instruments playing the same rhythm in the same range blur into one, and a busy mix can hide a quiet part.
+- **Drums:** patterns are one bar long, and fills are lost.
+- **Playing:** loose, live timing is heard as a steady beat.
+- **What it listens to:** the loudest 45 seconds, since songs often open quietly.
 
 ### Themes
 
@@ -175,6 +251,7 @@ nodewaves exists because of other people's work.
 - The long line of patching environments and modular instruments that made "connect boxes with wires to make sound" a way of thinking, among them **[Pure Data](https://puredata.info)**, **[Max](https://cycling74.com/products/max)**, the reacTable and hardware modular synthesizers.
 - The **Web Audio API** and the browser engineers behind it, which make all of the sound here possible with no audio code shipped beyond a few small worklets.
 - **[Zen Dots](https://fonts.google.com/specimen/Zen+Dots)** by The Dots Project Authors, the typeface used throughout.
+- **[LAME](https://lame.sourceforge.io)**, the MP3 encoder, through its JavaScript port [lamejs](https://github.com/zhuker/lamejs) (in the maintained [@breezystack/lamejs](https://www.npmjs.com/package/@breezystack/lamejs) fork).
 - The tools this is built and tested with: [Vite](https://vite.dev), [TypeScript](https://www.typescriptlang.org), [Vitest](https://vitest.dev), [Playwright](https://playwright.dev) and Cloudflare's [`cf`](https://developers.cloudflare.com/cf/).
 
 nodewaves is an independent project. It shares no code with Auraglyph and is not affiliated with or endorsed by its author.
@@ -188,5 +265,7 @@ This program is free software: you can redistribute it and/or modify it under th
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
 The full text is in [LICENSE](LICENSE).
+
+The MP3 encoder, `@breezystack/lamejs`, is licensed under the GNU LGPL 3.0 and is bundled unmodified into the recording worker.
 
 The Zen Dots font in `src/fonts/` is Copyright 2021 The Dots Project Authors and is licensed separately, under the SIL Open Font License 1.1. Its licence is in [public/licenses/ZenDots-OFL.txt](public/licenses/ZenDots-OFL.txt) and is published with the site.
