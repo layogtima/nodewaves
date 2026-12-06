@@ -817,7 +817,7 @@ export function installInput(
   const pastePoint = (): Pt => (lastPointer ? toWorld(ui.cam, lastPointer) : toWorld(ui.cam, { x: 40, y: 40 }));
   // Cmd/Ctrl+V lets the browser's paste through first, which carries what another tab copied; if
   // none arrives (some browsers only paste into text fields), the copy held here is used instead.
-  let pendingPaste: ReturnType<typeof setTimeout> | null = null;
+  let pendingPaste: number | null = null;
   window.addEventListener('paste', (e) => {
     if (typing(e.target) || opts.keys?.modalOpen()) return;
     const from = parseSnippet(e.clipboardData?.getData('text/plain') ?? '');
@@ -862,7 +862,7 @@ export function installInput(
         // Not handled here: the paste event comes next. Wait briefly for it.
         handled = false;
         if (pendingPaste) clearTimeout(pendingPaste);
-        pendingPaste = setTimeout(() => {
+        pendingPaste = window.setTimeout(() => {
           pendingPaste = null;
           pasteAt(pastePoint());
         }, 80);

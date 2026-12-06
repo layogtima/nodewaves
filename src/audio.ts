@@ -1132,7 +1132,7 @@ export function buildVoice(ctx: BaseAudioContext, node: PatchNode, env: VoiceEnv
       reverb.connect(wet);
       wet.connect(out);
       out.connect(tap);
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timer: number | undefined;
       return {
         ...base,
         out,
