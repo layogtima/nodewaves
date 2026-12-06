@@ -27,6 +27,13 @@ The button under the patches button, or `I`.
 - Select a fold, **+ keep a fold**, name it, reload the page: is it still under "yours"? Add it to a different patch.
 - The shelf covers the left of the canvas while open. Is that in the way?
 
+## Key, scale, and the speaker's wave
+
+- Play any patch and watch the speaker: it should show the combined wave, shrink as the volume goes down, and go back to the icon when muted (`M`).
+- Tap the speaker, then `scale`: do melodies and pitches move sensibly? Which scales sound wrong on which patches?
+- Tap `key` a few times: the whole patch should move together, tunes intact.
+- Is the speaker the place you would look for key and scale?
+
 ## Copying
 
 - Select a fold, `Cmd/Ctrl` + `C`, switch patch, `Cmd/Ctrl` + `V`: the fold arrives with its inside wired, not wired to the speaker.

@@ -30,6 +30,9 @@ import {
   SPECS,
   type NodeType,
   type Patch,
+  KEY_NAMES,
+  patchKey,
+  patchScale,
 } from './model';
 import type { Pt } from './gestures';
 import type { Settings } from './settings';
@@ -98,6 +101,8 @@ export class Renderer {
   private envs = new Map<string, number>();
   /** The speaker guard's gain reduction, eased for display. */
   private redline = 0;
+  /** The speaker's face: its smoothed level, how far it has turned from glyph (0) to wave (1), and the wave's drawn height in pixels. */
+  readonly speaker = { env: 0, mix: 0, height: 0 };
   /** Switching patches: the last frame of the old one, fading away over the new. */
   private outgoing: { snap: HTMLCanvasElement; t0: number } | null = null;
   /** The camera easing in on a newly opened patch. `set` is the last camera it wrote, to notice the user taking over. */
@@ -527,6 +532,8 @@ export class Renderer {
       this.text(String(e.count), e.x, e.y + 0.5, { size: 11, color: stroke });
       // A named fold says what it holds underneath, like a caption.
       if (e.group.name) this.text(e.group.name, e.x, e.y + NODE_R + 13, { size: 10, color: COLORS.dim, spacing: 1 });
+    } else if (e.node.type === 'output' && !doomed) {
+      this.drawSpeaker(e.x, e.y, familyColor(e.node.type));
     } else {
       drawGlyph(ctx, e.node.type, e.x, e.y, doomed ? COLORS.cut : familyColor(e.node.type));
     }
@@ -551,6 +558,66 @@ export class Renderer {
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
+  }
+
+  /**
+   * The speaker's face. While sound is reaching the speakers it is the wave
+   * itself: every part of the patch summed into one line, as tall as it is
+   * loud, so the volume and mute show on it. In silence (or with scopes off)
+   * it is the speaker glyph, so the node still reads as the way out.
+   */
+  private drawSpeaker(x: number, y: number, color: string): void {
+    const { ctx } = this;
+    const scope = this.settings.scopes ? this.engine.finalScope() : null;
+    const peak = scope?.peak ?? 0;
+    // Quick to rise, slow to fall, so the height reads as loudness and not as flicker.
+    this.speaker.env += (peak - this.speaker.env) * (peak > this.speaker.env ? 0.5 : 0.1);
+    const env = this.speaker.env;
+    this.speaker.mix += ((scope && env > 0.004 ? 1 : 0) - this.speaker.mix) * 0.18;
+    const mix = this.speaker.mix;
+    const alpha = ctx.globalAlpha;
+    if (mix < 0.98) {
+      ctx.globalAlpha = alpha * (1 - mix);
+      drawGlyph(ctx, 'output', x, y, color);
+    }
+    this.speaker.height = 0;
+    if (mix > 0.02 && scope && env > 1e-4) {
+      const data = scope.data;
+      const half = NODE_R - 6;
+      // Taller with loudness, clearly so when quiet, and never past the rim.
+      const height = (NODE_R - 9) * Math.min(1, env ** 0.45);
+      this.speaker.height = height * mix;
+      const SPAN = 720; // samples across the face: a low note still shows a whole cycle
+      // Start on a rising zero crossing so the wave holds still.
+      let start = 0;
+      for (let i = 1; i < data.length - SPAN - 1; i++) {
+        if (data[i - 1] < 0 && data[i] >= 0) {
+          start = i;
+          break;
+        }
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, NODE_R - 3, 0, TAU);
+      ctx.clip();
+      ctx.beginPath();
+      for (let px = -half; px <= half; px++) {
+        const t = (px + half) / (2 * half);
+        const v = data[start + Math.floor(t * SPAN)] / env;
+        // Eased to nothing at each side, so the line meets the rim without a step.
+        const ease = Math.sin(Math.PI * t) ** 0.5;
+        const py = y - v * height * ease;
+        if (px === -half) ctx.moveTo(x + px, py);
+        else ctx.lineTo(x + px, py);
+      }
+      ctx.globalAlpha = alpha * mix;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.globalAlpha = alpha;
   }
 
   /**
@@ -724,7 +791,7 @@ export class Renderer {
     if (!sel) return;
     const entity = findEntity(patch, sel.kind, sel.id);
     if (!entity) return;
-    const L = inspectorLayout(entity, ui.view, toScreen(ui.cam, entity), ui.cam.k, sel);
+    const L = inspectorLayout(entity, ui.view, toScreen(ui.cam, entity), ui.cam.k, sel, { key: patchKey(patch), scale: patchScale(patch) });
     sel.scroll = Math.min(sel.scroll, L.maxScroll);
 
     this.panel(L.x, L.y, L.w, L.h);
@@ -786,6 +853,11 @@ export class Renderer {
       if (row.kind === 'scale') {
         this.text('scale', L.x + 12, mid + 1, { size: 10, color: hot ? COLORS.line : COLORS.dim, align: 'left' });
         this.text(SCALES[row.scale].label, L.x + L.w - 12, mid + 1, { size: 10, color: COLORS.line, align: 'right' });
+        return;
+      }
+      if (row.kind === 'key') {
+        this.text('key', L.x + 12, mid + 1, { size: 10, color: hot ? COLORS.line : COLORS.dim, align: 'left' });
+        this.text(KEY_NAMES[row.key], L.x + L.w - 12, mid + 1, { size: 10, color: COLORS.line, align: 'right' });
         return;
       }
       if (row.kind === 'toggle') {

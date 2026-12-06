@@ -695,6 +695,15 @@ export class AudioEngine {
     return { peak, rms: Math.sqrt(sq / this.finalBuf.length), mean: sum / this.finalBuf.length };
   }
 
+  /** The wave actually reaching the speakers, after volume, mute and the guard: every part summed. */
+  finalScope(): { data: Float32Array; peak: number } | null {
+    if (!this.final || !this.running) return null;
+    this.final.getFloatTimeDomainData(this.finalBuf);
+    let peak = 0;
+    for (const v of this.finalBuf) peak = Math.max(peak, Math.abs(v));
+    return { data: this.finalBuf, peak };
+  }
+
   /** Overall loudness, 0..1. Heard on a curve, so the middle of the range is usefully quiet. */
   setVolume(level: number): void {
     this.volumeLevel = Math.min(1, Math.max(0, level)) ** 2;

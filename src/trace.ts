@@ -1969,5 +1969,7 @@ export function buildTracePatch(trace: TraceResult): Patch {
     if ((n.type === 'steps' || n.type === 'pulse') && snapRate(n.params.rate) !== n.params.rate) n.free = true;
     if (n.type === 'pulse' && snapFraction(n.params.shift ?? 0) !== (n.params.shift ?? 0)) n.free = true;
   }
+  // The key heard, so sweeping a traced part by hand lands on the song's notes.
+  if (!trace.wash) patch.key = ((trace.root % 12) + 12) % 12;
   return validatePatch(patch);
 }

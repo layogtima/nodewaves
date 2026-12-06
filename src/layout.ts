@@ -386,6 +386,8 @@ export type InspectorRow =
   | { kind: 'steps'; y: number; h: number; nodeId: string; steps: number[]; length: number; rate: number; scale: ScaleId; max: number }
   /** A steps node's scale. Tapping it moves to the next. */
   | { kind: 'scale'; y: number; h: number; nodeId: string; scale: ScaleId }
+  /** The patch's key, on the speaker: a pitch class (C is 0). Tapping it moves to the next. */
+  | { kind: 'key'; y: number; h: number; nodeId: string; key: number }
   | { kind: 'curve'; y: number; h: number; nodeId: string; curve: number[]; time: number }
   | { kind: 'action'; y: number; h: number; action: 'shuffle'; nodeId: string; label: string }
   /** Quantize on or off for a node with pitch or rate. */
@@ -470,10 +472,19 @@ export function inspectorLayout(
   at: Pt = entity,
   k = 1,
   state: InspectorState = { open: null, scroll: 0 },
+  /** The patch's key and scale, shown on the speaker, which stands for the whole patch. */
+  music?: { key: number; scale: ScaleId },
 ): InspectorLayout {
   let rows: InspectorRow[];
-  if (entity.kind === 'node') rows = nodeRows(entity.node);
-  else {
+  if (entity.kind === 'node') {
+    rows = nodeRows(entity.node);
+    if (music && entity.node.type === 'output') {
+      rows.push(
+        { kind: 'key', y: 0, h: TOGGLE_H, nodeId: entity.node.id, key: music.key },
+        { kind: 'scale', y: 0, h: TOGGLE_H, nodeId: entity.node.id, scale: music.scale },
+      );
+    }
+  } else {
     rows = [];
     for (const m of entity.members) {
       const open = state.open === m.id;

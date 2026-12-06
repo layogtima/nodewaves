@@ -23,7 +23,7 @@ import {
 } from './layout';
 import { soundOut } from './instruments';
 import { browserStorage, isBlank, Library } from './library';
-import { createPatch, nodeById, OUTPUT_ID, SPECS, validatePatch, type NodeType, type Patch } from './model';
+import { createPatch, nodeById, OUTPUT_ID, patchKey, patchScale, SPECS, validatePatch, type NodeType, type Patch } from './model';
 import { download, installDrop, isAudioFile, nameFromFile, readPatchFile, soundName } from './persist';
 import { Recorder } from './recorder';
 import { closeness, compareBands, MATCH_RATE } from './match';
@@ -529,7 +529,7 @@ const toClient = (p: { x: number; y: number }): { x: number; y: number } => {
 const openInspector = (): InspectorLayout | null => {
   const sel = ui.inspector;
   const entity = sel && findEntity(store.patch, sel.kind, sel.id);
-  return sel && entity ? inspectorLayout(entity, ui.view, toScreen(ui.cam, entity), ui.cam.k, sel) : null;
+  return sel && entity ? inspectorLayout(entity, ui.view, toScreen(ui.cam, entity), ui.cam.k, sel, { key: patchKey(store.patch), scale: patchScale(store.patch) }) : null;
 };
 if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) window.__nodewaves = {
   store,
@@ -567,6 +567,10 @@ if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) wi
     const row = L?.rows[index];
     if (!L || !row || row.y < L.body.y || row.y + row.h > L.body.y + L.body.h) return null;
     return toClient({ x: L.x + L.w / 2, y: row.y + row.h / 2 });
+  },
+  /** The speaker's face: how far it is showing the wave (0..1) and how tall the wave is drawn. */
+  speaker() {
+    return { ...renderer.speaker };
   },
   /** The kinds of the open inspector's rows, in order. */
   rowKinds() {

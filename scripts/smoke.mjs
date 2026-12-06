@@ -769,6 +769,64 @@ try {
   check('noise garden opens and plays', noisy.nodes === 15 && noisy.level > 0.02, JSON.stringify(noisy));
   await shot('24-noise-garden');
 
+  // 16g0. The speaker's face is the combined wave while there is sound, as tall as it is loud.
+  await page.evaluate(() => {
+    const { settings, engine, ui } = window.__nodewaves;
+    settings.scopes = true;
+    settings.volume = 1;
+    engine.setVolume(1);
+    ui.inspector = null;
+  });
+  await page.waitForTimeout(900);
+  const face = () => page.evaluate(() => window.__nodewaves.speaker());
+  const tall = [];
+  for (let i = 0; i < 10; i++) {
+    await page.waitForTimeout(80);
+    tall.push((await face()).height);
+  }
+  const loudFace = await face();
+  check('with sound playing, the speaker shows the combined wave', loudFace.mix > 0.9 && Math.max(...tall) > 4, `mix ${loudFace.mix.toFixed(2)}, height ${Math.max(...tall).toFixed(1)}`);
+  await shot('24a-speaker-wave');
+  await page.evaluate(() => window.__nodewaves.engine.setVolume(0.2));
+  await page.waitForTimeout(900);
+  const quiet = [];
+  for (let i = 0; i < 10; i++) {
+    await page.waitForTimeout(80);
+    quiet.push((await face()).height);
+  }
+  check('turning the volume down makes the wave smaller', Math.max(...quiet) < Math.max(...tall) * 0.7, `${Math.max(...tall).toFixed(1)} to ${Math.max(...quiet).toFixed(1)}`);
+  await page.evaluate(() => {
+    const { engine } = window.__nodewaves;
+    engine.setVolume(1);
+    engine.setMuted(true);
+  });
+  await page.waitForTimeout(1500);
+  check('muted, the speaker icon comes back', (await face()).mix < 0.1, `mix ${(await face()).mix.toFixed(2)}`);
+  await page.evaluate(() => window.__nodewaves.engine.setMuted(false));
+
+  // 16g00. The speaker holds the patch's key and scale.
+  await page.evaluate(() => {
+    window.__nodewaves.ui.inspector = { kind: 'node', id: 'out', open: null, scroll: 0, focus: null };
+  });
+  await settle(200);
+  const outKinds = await page.evaluate(() => window.__nodewaves.rowKinds());
+  check("the speaker's inspector has the patch's key and scale", outKinds.join() === 'param,key,scale', outKinds.join());
+  const bassHz = () => page.evaluate(() => window.__nodewaves.store.patch.nodes.find((n) => n.id === 'bass').params.freq);
+  const hzBefore = await bassHz();
+  const keyRow = await page.evaluate(() => window.__nodewaves.rowCenter(1));
+  await page.mouse.click(keyRow.x, keyRow.y);
+  const keyed2 = await page.evaluate(() => window.__nodewaves.store.patch.key);
+  check('tapping the key moves the whole patch up a semitone', keyed2 === 10 && Math.abs(12 * Math.log2((await bassHz()) / hzBefore) - 1) < 0.01, `key ${keyed2}, ${hzBefore} to ${await bassHz()}`);
+  const scaleRow = await page.evaluate(() => window.__nodewaves.rowCenter(2));
+  await page.mouse.click(scaleRow.x, scaleRow.y);
+  const scaled = await page.evaluate(() => ({ scale: window.__nodewaves.store.patch.scale, steps: window.__nodewaves.store.patch.nodes.find((n) => n.type === 'steps').scale }));
+  check('tapping the scale changes it, and the melodies following it', scaled.scale === 'minor' && scaled.steps === 'minor', JSON.stringify(scaled));
+  await shot('24a-speaker-key');
+  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('Meta+z');
+  const restored = await page.evaluate(() => ({ key: window.__nodewaves.store.patch.key, scale: window.__nodewaves.store.patch.scale }));
+  check('and both undo', restored.key === undefined && restored.scale === undefined && Math.abs((await bassHz()) - hzBefore) < 1e-6, JSON.stringify(restored));
+
   // 16g'. The instrument shelf: an instrument lands in the open patch as a fold, wired and playing.
   const beforeShelf = await state();
   await page.click('#shelf');

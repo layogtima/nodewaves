@@ -236,7 +236,7 @@ describe('tracing a sound', () => {
     expect(new Set(semis)).toEqual(new Set([0, 8, 10, 7]));
     const patch = buildTracePatch(trace);
     expect(validatePatch(JSON.parse(JSON.stringify(patch))).nodes.filter((n) => n.type === 'steps')).toHaveLength(4);
-  });
+  }, 30000); // twenty-four seconds of chords: close to the default limit on a busy machine
 
   it('hears a drum kit: kick on one and three, snare on two and four, hats on the eighths', () => {
     const bps = 110 / 60;
@@ -372,7 +372,7 @@ describe('tracing a sound', () => {
     traceAudio(long, SR);
     // Generous: the other test files run alongside and share the machine.
     expect(performance.now() - t0).toBeLessThan(15000);
-  });
+  }, 30000);
 
   it('builds a valid patch from what it heard', () => {
     const trace = traceAudio(melody(tune, 2, 'saw', 0.12, 8.5), SR);

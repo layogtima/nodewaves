@@ -28,7 +28,7 @@ import {
   type Entity,
   type InspectorLayout,
 } from './layout';
-import { nodeById, nudgeValue, PICKER_TYPES, SCALE_IDS, SCALES, snapParam, SPECS, sweepValue, type NodeType, type ScaleId } from './model';
+import { KEY_NAMES, nodeById, nudgeValue, patchKey, patchScale, PICKER_TYPES, SCALE_IDS, SCALES, snapParam, SPECS, sweepValue, type NodeType, type ScaleId } from './model';
 import type { Store } from './store';
 import { parseSnippet, snippetOf, type Snippet } from './snippet';
 import type { Feature } from './tour';
@@ -136,7 +136,7 @@ export function installInput(
   const inspector = (): InspectorLayout | null => {
     const sel = ui.inspector;
     const ent = selectedEntity();
-    return sel && ent ? inspectorLayout(ent, ui.view, toScreen(ui.cam, ent), ui.cam.k, sel) : null;
+    return sel && ent ? inspectorLayout(ent, ui.view, toScreen(ui.cam, ent), ui.cam.k, sel, { key: patchKey(store.patch), scale: patchScale(store.patch) }) : null;
   };
 
   const bloom = () => (ui.picker ? bloomLayout(toScreen(ui.cam, ui.picker), ui.view, ui.picker.types) : null);
@@ -245,7 +245,15 @@ export function installInput(
   /** Moves a steps node on to the next scale (or back), keeping its tune as close as it can. */
   const cycleScale = (id: string, from: ScaleId, dir: 1 | -1): void => {
     const next = SCALE_IDS[(SCALE_IDS.indexOf(from) + dir + SCALE_IDS.length) % SCALE_IDS.length];
-    if (store.setScale(id, next)) toast(ui, `scale: ${SCALES[next].label}`);
+    // On the speaker it is the whole patch's scale.
+    const done = nodeById(store.patch, id)?.type === 'output' ? store.setPatchScale(next) : store.setScale(id, next);
+    if (done) toast(ui, `scale: ${SCALES[next].label}`);
+  };
+
+  /** Moves the patch to the next key (or back): everything quantized moves with it. */
+  const cycleKey = (from: number, dir: 1 | -1): void => {
+    const next = (from + dir + 12) % 12;
+    if (store.setPatchKey(next)) toast(ui, `key: ${KEY_NAMES[next]}`);
   };
 
   /** Drawing across a steps row sets each step the pointer passes to the note at its height. */
@@ -435,6 +443,8 @@ export function installInput(
         store.setQuantize(row.nodeId, !row.on);
       } else if (row?.kind === 'scale') {
         cycleScale(row.nodeId, row.scale, 1);
+      } else if (row?.kind === 'key') {
+        cycleKey(row.key, 1);
       } else if (row?.kind === 'member') {
         action = { k: 'member', nodeId: row.nodeId, y0: sp.y, scroll0: ui.inspector.scroll, moved: false };
       }
@@ -526,7 +536,7 @@ export function installInput(
         // The drag moves a continuous value; what is stored settles on notes and
         // beat rates unless quantize is off for this node or Shift is held.
         action.raw = sweepValue(spec, action.raw, d, e.shiftKey);
-        const v = store.setParam(node.id, key, snapParam(spec, action.raw, e.shiftKey || node.free === true));
+        const v = store.setParam(node.id, key, snapParam(spec, action.raw, e.shiftKey || node.free === true, patchKey(store.patch), patchScale(store.patch)));
         if (v !== null) engine.setParam(node.id, key, v);
         break;
       }
@@ -760,10 +770,14 @@ export function installInput(
       cycleScale(row.nodeId, row.scale, dir);
       return;
     }
+    if (row?.kind === 'key') {
+      cycleKey(row.key, dir);
+      return;
+    }
     if (row?.kind !== 'param') return;
     const node = nodeById(store.patch, row.nodeId);
     if (!node) return;
-    const v = store.setParam(node.id, row.spec.key, nudgeValue(row.spec, row.value, dir, fine, node.free === true));
+    const v = store.setParam(node.id, row.spec.key, nudgeValue(row.spec, row.value, dir, fine, node.free === true, patchKey(store.patch), patchScale(store.patch)));
     if (v !== null) {
       engine.setParam(node.id, row.spec.key, v);
       ui.sweep = { id: node.id, key: row.spec.key };
@@ -775,6 +789,7 @@ export function installInput(
     if (!row || !ui.inspector) return;
     if (row.kind === 'toggle') store.setQuantize(row.nodeId, !row.on);
     else if (row.kind === 'scale') cycleScale(row.nodeId, row.scale, 1);
+    else if (row.kind === 'key') cycleKey(row.key, 1);
     else if (row.kind === 'action') store.shuffleSteps(row.nodeId);
     else if (row.kind === 'member') toggleMember(row.nodeId);
   };

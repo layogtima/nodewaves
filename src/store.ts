@@ -5,7 +5,10 @@ import {
   uid,
   wouldCycle,
   clamp,
+  DEFAULT_KEY,
   DEFAULT_SCALE,
+  patchKey,
+  patchScale,
   degreeSemitones,
   maxDegree,
   nearestDegree,
@@ -147,6 +150,8 @@ export class Store {
   addNode(type: NodeType, x: number, y: number): PatchNode {
     const node = this.tx(() => {
       const node = makeNode(type, x, y);
+      // A new melody starts in the patch's scale.
+      if (type === 'steps' && patchScale(this.patch) !== DEFAULT_SCALE) node.scale = patchScale(this.patch);
       this.patch.nodes.push(node);
       return node;
     });
@@ -353,7 +358,7 @@ export class Store {
       }
       delete node.free;
       for (const spec of SPECS[node.type].params) {
-        if (spec.snap === 'note' || spec.snap === 'rate' || spec.snap === 'fraction') node.params[spec.key] = snapParam(spec, node.params[spec.key], false);
+        if (spec.snap === 'note' || spec.snap === 'rate' || spec.snap === 'fraction') node.params[spec.key] = snapParam(spec, node.params[spec.key], false, patchKey(this.patch), patchScale(this.patch));
       }
     });
     return true;
@@ -373,6 +378,65 @@ export class Store {
       else node.scale = scale;
     });
     this.act({ kind: 'steps', id });
+    return true;
+  }
+
+  /** Every setting of every quantized node that settles on notes. */
+  private pitched(): { node: PatchNode; key: string }[] {
+    const out: { node: PatchNode; key: string }[] = [];
+    for (const node of this.patch.nodes) {
+      if (node.free) continue;
+      for (const spec of SPECS[node.type].params) if (spec.snap === 'note') out.push({ node, key: spec.key });
+    }
+    return out;
+  }
+
+  /**
+   * The patch's scale. Quantized pitches settle on the nearest note of the new
+   * one, and melodies that were in the old one move with it, each step as near
+   * its pitch as the new scale allows. A melody set to some other scale by
+   * hand stays as it is.
+   */
+  setPatchScale(scale: ScaleId): boolean {
+    const from = patchScale(this.patch);
+    if (from === scale) return false;
+    this.tx(() => {
+      if (scale === DEFAULT_SCALE) delete this.patch.scale;
+      else this.patch.scale = scale;
+      for (const { node, key } of this.pitched()) {
+        const spec = SPECS[node.type].params.find((p) => p.key === key)!;
+        node.params[key] = snapParam(spec, node.params[key], false, patchKey(this.patch), scale);
+      }
+      for (const node of this.patch.nodes) {
+        if (!node.steps || scaleOf(node) !== from) continue;
+        node.steps = node.steps.map((d) => nearestDegree(degreeSemitones(d, from), scale));
+        if (scale === DEFAULT_SCALE) delete node.scale;
+        else node.scale = scale;
+      }
+    });
+    return true;
+  }
+
+  /**
+   * The patch's key (a pitch class, C is 0). Every quantized pitch moves by the
+   * same interval, the shorter way round, so tunes keep their shape and the
+   * whole patch moves together; melodies ride on their oscillators, so they follow.
+   */
+  setPatchKey(key: number): boolean {
+    const next = ((Math.round(key) % 12) + 12) % 12;
+    const from = patchKey(this.patch);
+    if (from === next) return false;
+    const shift = ((next - from + 18) % 12) - 6;
+    this.tx(() => {
+      if (next === DEFAULT_KEY) delete this.patch.key;
+      else this.patch.key = next;
+      for (const { node, key: param } of this.pitched()) {
+        const spec = SPECS[node.type].params.find((p) => p.key === param)!;
+        // Slow movers (wobbles under 20 Hz) are not notes; snapping leaves them alone, and so does this.
+        if (node.params[param] < 20) continue;
+        node.params[param] = snapParam(spec, node.params[param] * 2 ** (shift / 12), false, next, patchScale(this.patch));
+      }
+    });
     return true;
   }
 

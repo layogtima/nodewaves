@@ -92,6 +92,10 @@ export interface Group {
 
 export interface Patch {
   version: 1;
+  /** The key: the note the scale starts on, as a pitch class (C is 0). Absent means A. */
+  key?: number;
+  /** The scale swept pitches settle on, and new steps nodes start in. Absent means pentatonic. */
+  scale?: ScaleId;
   nodes: PatchNode[];
   wires: Wire[];
   groups: Group[];
@@ -351,20 +355,21 @@ export function paramFraction(spec: ParamSpec, v: number): number {
 
 // --- musical snapping ------------------------------------------------------
 
-/** A minor pentatonic, as semitones above A. Any two of these notes sound good together. */
-const SCALE = [0, 3, 5, 7, 10];
-
 /**
- * The scales a steps node can walk, as semitones above its root. Pentatonic
- * is the default: any two of its notes sound good together, so drawing
- * anywhere is safe. The others hold more of real music: minor and major keys,
- * harmonic minor's raised seventh (the pull back home), and every semitone.
+ * The scales a patch can be in and a steps node can walk, as semitones above
+ * the root. Minor pentatonic is the default: any two of its notes sound good
+ * together, so drawing anywhere is safe. The others hold more of real music:
+ * minor and major keys, harmonic minor's raised seventh (the pull back home),
+ * the brighter major pentatonic, dorian, the blues scale, and every semitone.
  */
 export const SCALES = {
   pentatonic: { label: 'pentatonic', notes: [0, 3, 5, 7, 10] },
   minor: { label: 'minor', notes: [0, 2, 3, 5, 7, 8, 10] },
   harmonic: { label: 'harmonic minor', notes: [0, 2, 3, 5, 7, 8, 11] },
   major: { label: 'major', notes: [0, 2, 4, 5, 7, 9, 11] },
+  majorPent: { label: 'major pentatonic', notes: [0, 2, 4, 7, 9] },
+  dorian: { label: 'dorian', notes: [0, 2, 3, 5, 7, 9, 10] },
+  blues: { label: 'blues', notes: [0, 3, 5, 6, 7, 10] },
   chromatic: { label: 'chromatic', notes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
 } as const;
 export type ScaleId = keyof typeof SCALES;
@@ -420,9 +425,25 @@ export function snapFraction(v: number): number {
 /** Pulses per second that divide evenly into one another, so rhythms lock together. */
 const RATES = [0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16];
 
-/** The nearest in-scale pitch to a frequency. */
-export function snapNote(hz: number): number {
+/** A patch's key when it names none: A, as a pitch class (C is 0). */
+export const DEFAULT_KEY = 9;
+export const KEY_NAMES: readonly string[] = NOTE_NAMES;
+
+/** A patch's key: the note its scale starts on, as a pitch class (C is 0). */
+export function patchKey(patch: { key?: number }): number {
+  return patch.key ?? DEFAULT_KEY;
+}
+
+/** A patch's scale: what swept pitches settle on, and what new steps nodes start in. */
+export function patchScale(patch: { scale?: ScaleId }): ScaleId {
+  return patch.scale ?? DEFAULT_SCALE;
+}
+
+/** The nearest pitch to a frequency in a key and scale (A minor pentatonic unless told otherwise). */
+export function snapNote(hz: number, key: number = DEFAULT_KEY, scale: ScaleId = DEFAULT_SCALE): number {
   if (hz < LOWEST_NOTE_HZ) return hz;
+  // Semitones above A4, so scale notes above the key are these, moved by the key's distance from A.
+  const SCALE = (SCALES[scale].notes as readonly number[]).map((n) => (((n + key - 9) % 12) + 12) % 12);
   const semis = 12 * Math.log2(hz / 440);
   let best = Math.round(semis);
   let bestD = Infinity;
@@ -460,7 +481,7 @@ export function snapRate(rate: number): number {
  * move by one, linear settings by a fortieth of their range, and the rest by
  * about 10% (fine: 1%).
  */
-export function nudgeValue(spec: ParamSpec, v: number, dir: 1 | -1, fine: boolean, free: boolean): number {
+export function nudgeValue(spec: ParamSpec, v: number, dir: 1 | -1, fine: boolean, free: boolean, key: number = DEFAULT_KEY, scale: ScaleId = DEFAULT_SCALE): number {
   const { min, max } = spec;
   if (spec.snap === 'int') return clamp(Math.round(v) + dir, min, max);
   if (spec.linear && spec.snap !== 'fraction') return clamp(v + (dir * (max - min)) / (fine ? 400 : 40), min, max);
@@ -475,7 +496,7 @@ export function nudgeValue(spec: ParamSpec, v: number, dir: 1 | -1, fine: boolea
     let c = v;
     for (let i = 0; i < 6; i++) {
       c *= 2 ** (dir / 12);
-      const s = snapNote(c);
+      const s = snapNote(c, key, scale);
       if (Math.abs(Math.log2(s / v)) > 1e-4) return clamp(s, min, max);
     }
     return v;
@@ -498,11 +519,11 @@ export function quantizable(type: NodeType): boolean {
 }
 
 /** Applies a param's snapping, unless `free` (quantize off, or Shift held). */
-export function snapParam(spec: ParamSpec, v: number, free: boolean): number {
+export function snapParam(spec: ParamSpec, v: number, free: boolean, key: number = DEFAULT_KEY, scale: ScaleId = DEFAULT_SCALE): number {
   if (spec.snap === 'int') return clamp(Math.round(v), spec.min, spec.max); // never fractional
   if (free || !spec.snap) return v;
   if (spec.snap === 'fraction') return snapFraction(v);
-  return clamp(spec.snap === 'note' ? snapNote(v) : snapRate(v), spec.min, spec.max);
+  return clamp(spec.snap === 'note' ? snapNote(v, key, scale) : snapRate(v), spec.min, spec.max);
 }
 
 // --- display ---------------------------------------------------------------
@@ -598,6 +619,8 @@ export function foldDepth(patch: Patch, id: string): number {
 export function validatePatch(raw: unknown): Patch {
   if (!isObj(raw) || !Array.isArray(raw.nodes)) throw new Error('Not a nodewaves patch');
   const patch: Patch = { version: 1, nodes: [], wires: [], groups: [] };
+  if (typeof raw.key === 'number' && Number.isInteger(raw.key) && raw.key >= 0 && raw.key < 12 && raw.key !== DEFAULT_KEY) patch.key = raw.key;
+  if (typeof raw.scale === 'string' && raw.scale in SCALES && raw.scale !== DEFAULT_SCALE) patch.scale = raw.scale as ScaleId;
 
   const groupIds = new Set<string>();
   const parents = new Map<string, string>();

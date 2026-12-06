@@ -95,11 +95,11 @@ Glyphs are tinted by purpose: coral makes sound, gold moves a setting, cream sha
 
 | Node | What it does |
 |---|---|
-| `sine` `tri` `saw` `sqr` | Oscillators. `freq` settles on notes of A minor pentatonic, so any two sound good together. |
+| `sine` `tri` `saw` `sqr` | Oscillators. `freq` settles on notes of the patch's key and scale: A minor pentatonic unless you change it, so any two sound good together. |
 |  | Every oscillator, `pulse` and `steps` has a **quantize** switch under its controls. Switch it off and pitch or rate sweeps freely, shown to four digits; switch it back on and the value settles on the nearest note or beat. Holding Shift while sweeping skips the snapping for that one sweep. |
 | `noise` | White noise: the raw material for hats, snares, wind and texture. See the recipes below. |
 | `pulse` | A repeating beat. Wire it into a `gain` port to turn a drone into plucks. `shift` moves its hits later by part of a beat (it snaps to eighths and thirds), so two pulses at the same rate can play the one and the off-beat: a kick on one and three, and a snare on two and four. |
-| `steps` | A melody, one note per beat. Wire it into an oscillator's `freq`; draw across its bars to write a tune, or shuffle. Its scale is minor pentatonic unless you tap the scale row: minor, harmonic minor, major, or chromatic. In pentatonic any note sounds good, so drawing anywhere is safe; the others hold more of real music. Changing scale keeps each note as close as it can. |
+| `steps` | A melody, one note per beat. Wire it into an oscillator's `freq`; draw across its bars to write a tune, or shuffle. It starts in the patch's scale (minor pentatonic unless you changed it); tap its scale row for another: minor, harmonic minor, major, major pentatonic, dorian, blues, or chromatic. In pentatonic any note sounds good, so drawing anywhere is safe; the others hold more of real music. Changing scale keeps each note as close as it can. |
 | `contour` | A drawn shape that loops every `time` seconds, from 0 up to its `gain`. Into a `gain` port it swells a sound up and down (a gust, a breath, a fade); into a filter's `freq` it sweeps it. Draw across it to reshape it. |
 | `lp` `hp` `bp` | Lowpass, highpass and bandpass filters. They need something wired into `input`. |
 | `drive` | Grit, from warm to fuzzy. |
@@ -115,6 +115,20 @@ Modulation is relative, so gains stay small:
 - into `gain`, the incoming signal becomes the volume
 
 All `pulse` and `steps` nodes share one clock, so rates such as 2 and 3 lock together.
+
+### Key, scale, and the speaker
+
+The speaker stands for the whole patch, so two things live on it.
+
+**Its face is the sound.** While anything is playing, the speaker shows the wave that is reaching your speakers: every part of the patch summed into one line. It is as tall as the sound is loud, so it shrinks as you turn the volume down, and the speaker icon comes back in silence, when muted, or with waveforms switched off in settings.
+
+**Its inspector holds the patch's key and scale.** Tap the speaker, then tap `key` or `scale` (or use the arrow keys) to change them:
+
+- **Scale:** quantized pitches settle on the nearest note of the new scale. Melodies that were in the old scale move with it, each note as close as it can stay; a `steps` node you set to some other scale by hand is left alone. New `steps` nodes start in the patch's scale.
+- **Key:** every quantized pitch moves by the same interval, the shorter way round, so the whole patch moves together and tunes keep their shape.
+- Nodes with quantize off are never moved. Both changes are one undo step, and both are saved with the patch.
+
+A traced patch opens in the key that was heard.
 
 ### Noise recipes
 
